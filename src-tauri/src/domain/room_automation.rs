@@ -139,6 +139,10 @@ fn default_follower_join_interval_secs() -> f64 {
     3.0
 }
 
+fn default_minimize_followers_after_join() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FollowerJoinMode {
@@ -199,6 +203,8 @@ pub enum CollaborationMode {
 /// are ignored on import and removed when the normalized configuration is saved.
 /// V26 resets legacy room automation timing and keyboard delivery to the current
 /// defaults once, so upgrades do not retain incompatible older behavior.
+/// Follower windows are minimized once their join command is delivered; the
+/// create/join shortcuts restore those windows before any input validation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomAutomationConfig {
     #[serde(default)]
@@ -222,6 +228,10 @@ pub struct RoomAutomationConfig {
     pub follower_join_mode: FollowerJoinMode,
     #[serde(default = "default_follower_join_interval_secs")]
     pub follower_join_interval_secs: f64,
+    /// Minimize each follower window once its join command has been delivered.
+    /// Missing fields in legacy sidecars default to enabled.
+    #[serde(default = "default_minimize_followers_after_join")]
+    pub minimize_followers_after_join: bool,
     #[serde(default = "default_primary_shortcut")]
     pub shortcut: String,
     #[serde(default = "default_followers_shortcut")]
@@ -262,6 +272,7 @@ impl Default for RoomAutomationConfig {
             auto_followers_delay_secs: default_auto_followers_delay_secs(),
             follower_join_mode: FollowerJoinMode::default(),
             follower_join_interval_secs: default_follower_join_interval_secs(),
+            minimize_followers_after_join: default_minimize_followers_after_join(),
             shortcut: default_primary_shortcut(),
             join_shortcut: default_followers_shortcut(),
             name_prefix: default_name_prefix(),

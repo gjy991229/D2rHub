@@ -508,6 +508,18 @@ export function RoomAutomationPanel({
                   );
                 })}
               </div>
+              <label className="feature-help">
+                <input
+                  type="checkbox"
+                  checked={draft.minimize_followers_after_join ?? true}
+                  onChange={(event) => updateDraft((current) => ({
+                    ...current,
+                    minimize_followers_after_join: event.target.checked,
+                  }))}
+                />
+                <span>{copy.minimizeAfterJoin}</span>
+              </label>
+              <p className="feature-help">{copy.minimizeAfterJoinHelp}</p>
               {(followerJoinMode === "interval") && draft.follower_account_ids.length > 0 && (
                 <div className="room-automation-follower-order">
                   <div className="room-automation-follower-order-heading">
