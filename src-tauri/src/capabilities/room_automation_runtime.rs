@@ -148,6 +148,17 @@ trait RuntimeHost: Send + Sync {
     }
     fn foreground_is_game(&self) -> bool;
 
+    /// Restore a participant window. Only `focus` may change foreground, and
+    /// the caller focuses the workflow's designated account last.
+    fn restore_participant(&self, _pid: u32, _focus: bool) -> bool {
+        false
+    }
+
+    /// Minimize a participant window after its join command was delivered.
+    fn minimize_participant(&self, _pid: u32) -> bool {
+        false
+    }
+
     fn validate_prepared_follower(&self, account_id: &str, room_name: &str) -> Result<(), String>;
 
     fn run_follower(
@@ -334,6 +345,36 @@ impl RuntimeHost for WindowsRuntimeHost {
         }
         #[cfg(not(target_os = "windows"))]
         {
+            false
+        }
+    }
+
+    fn restore_participant(&self, pid: u32, focus: bool) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            let Some(hwnd) = crate::infrastructure::system::restore_game_window_by_pid(pid) else {
+                return false;
+            };
+            if focus {
+                crate::infrastructure::system::bring_window_to_foreground_raw(hwnd);
+            }
+            true
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (pid, focus);
+            false
+        }
+    }
+
+    fn minimize_participant(&self, pid: u32) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            crate::infrastructure::system::minimize_game_window_by_pid(pid)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = pid;
             false
         }
     }
@@ -951,7 +992,73 @@ impl RoomAutomationManager {
         format!("配置已保存，但模块已安全暂停：{}", details.join("；"))
     }
 
+    /// Restore every configured participant before the hotkey foreground guard
+    /// and before window-message validation. The designated foreground account
+    /// is restored/focused last so it wins the activation race; other windows
+    /// are only restored, never brought forward.
+    fn restore_workflow_windows(&self, config: &RoomAutomationConfig, focus_account: &str) {
+        let participants: BTreeSet<String> = config
+            .follower_account_ids
+            .iter()
+            .chain(std::iter::once(&config.primary_account_id))
+            .filter(|account_id| !account_id.trim().is_empty())
+            .cloned()
+            .collect();
+        let focus_key = focus_account.trim().to_ascii_lowercase();
+        for account_id in &participants {
+            if !account_id.eq_ignore_ascii_case(&focus_key) {
+                self.restore_participant_by_account(account_id, false);
+            }
+        }
+        if !focus_key.is_empty() {
+            if let Some(account_id) = participants
+                .iter()
+                .find(|account_id| account_id.eq_ignore_ascii_case(&focus_key))
+            {
+                self.restore_participant_by_account(account_id, true);
+                return;
+            }
+        }
+        if let Some(account_id) = participants.iter().next() {
+            self.restore_participant_by_account(account_id, true);
+        }
+    }
+
+    fn restore_participant_by_account(&self, account_id: &str, focus: bool) {
+        let instance = match self.host.running_instance(account_id) {
+            Ok(instance) => instance,
+            Err(error) => {
+                crate::logger::log_msg(
+                    "WARN",
+                    "RoomAutomation",
+                    &format!("恢复窗口时跳过账号“{account_id}”：{error}"),
+                );
+                return;
+            }
+        };
+        if !self.host.restore_participant(instance.pid, focus) {
+            crate::logger::log_msg(
+                "WARN",
+                "RoomAutomation",
+                &format!("账号“{account_id}”的窗口恢复失败或窗口已关闭"),
+            );
+        }
+    }
+
     fn dispatch_shortcut(&self, action: &str) -> Result<Option<WorkflowStatus>, String> {
+        if action == PRIMARY_ACTION || action == FOLLOWERS_ACTION {
+            let config = self.get_config().config;
+            let focus_account = if action == FOLLOWERS_ACTION {
+                config
+                    .follower_account_ids
+                    .first()
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                config.primary_account_id.clone()
+            };
+            self.restore_workflow_windows(&config, &focus_account);
+        }
         if !self.host.foreground_is_game() {
             return Ok(None);
         }
@@ -1009,6 +1116,16 @@ impl RoomAutomationManager {
         if raw_config.join_only && raw_config.next_sequence == u32::MAX {
             return Err("房间序号已耗尽，请修改规则".into());
         }
+        let shortcut_focus = if join_only {
+            raw_config
+                .follower_account_ids
+                .first()
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            raw_config.primary_account_id.clone()
+        };
+        self.restore_workflow_windows(&raw_config, &shortcut_focus);
         // Prepare all participating forms before submitting the primary.
         let ((config, primary, followers), primary_lease) = self.prepare_and_reserve_workflow(
             raw_config.clone(),
@@ -1144,6 +1261,12 @@ impl RoomAutomationManager {
                 .iter()
                 .any(|prepared| prepared.eq_ignore_ascii_case(account))
         });
+        let focus_account = raw_config
+            .follower_account_ids
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        self.restore_workflow_windows(&raw_config, &focus_account);
         if self.lifecycle.lock().leases.is_some() {
             return Err("检测到尚未释放的自动跟房账号租约，已拒绝继续".to_string());
         }
@@ -1671,8 +1794,10 @@ impl RoomAutomationManager {
                 let account_room = room_name.clone();
                 let account_cancel = Arc::clone(&cancel);
                 let account_host = Arc::clone(&host);
+                let pid = instance.pid;
                 handles.push((
                     account_id.clone(),
+                    pid,
                     scope.spawn(move || {
                         account_host.run_follower(
                             &account_config,
@@ -1686,28 +1811,33 @@ impl RoomAutomationManager {
             }
             handles
                 .into_iter()
-                .map(|(account_id, handle)| {
+                .map(|(account_id, pid, handle)| {
                     let result = handle
                         .join()
                         .unwrap_or_else(|_| Err("小号输入线程异常退出".to_string()));
-                    (account_id, result)
+                    (account_id, pid, result)
                 })
                 .collect::<Vec<_>>()
         });
 
         let mut failures = Vec::new();
-        for (account_id, result) in results {
+        for (account_id, pid, result) in results {
             match result {
-                Ok(()) => match self
-                    .workflow
-                    .lock()
-                    .record_follower_complete(task_id, &account_id)
-                {
-                    Ok(status) => self.bridge.publish_status(&status),
-                    Err(WorkflowStateError::StaleTask { .. })
-                    | Err(WorkflowStateError::InvalidTransition { .. }) => {}
-                    Err(error) => failures.push(format!("{account_id}: {error}")),
-                },
+                Ok(()) => {
+                    if config.minimize_followers_after_join {
+                        self.host.minimize_participant(pid);
+                    }
+                    match self
+                        .workflow
+                        .lock()
+                        .record_follower_complete(task_id, &account_id)
+                    {
+                        Ok(status) => self.bridge.publish_status(&status),
+                        Err(WorkflowStateError::StaleTask { .. })
+                        | Err(WorkflowStateError::InvalidTransition { .. }) => {}
+                        Err(error) => failures.push(format!("{account_id}: {error}")),
+                    }
+                }
                 Err(error) => failures.push(format!("{account_id}: {error}")),
             }
         }
@@ -1747,20 +1877,24 @@ impl RoomAutomationManager {
                     if account_cancel.wait(wait) {
                         return;
                     }
+                    let pid = instance.pid;
                     let result = account_host.run_follower(
                         &account_config,
                         &account_id,
-                        instance.pid,
+                        pid,
                         &account_room,
                         &account_cancel,
                     );
-                    let _ = account_result_sender.send((account_id, result));
+                    let _ = account_result_sender.send((account_id, pid, result));
                 });
             }
             drop(result_sender);
 
-            for (account_id, result) in result_receiver {
+            for (account_id, pid, result) in result_receiver {
                 let delivered = result.is_ok();
+                if delivered && config.minimize_followers_after_join {
+                    self.host.minimize_participant(pid);
+                }
                 if let Err(error) = &result {
                     crate::logger::log_msg(
                         "WARN",

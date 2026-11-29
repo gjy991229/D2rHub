@@ -695,6 +695,88 @@ pub fn bring_window_to_foreground_raw(hwnd: isize) {
 #[cfg(not(target_os = "windows"))]
 pub fn bring_window_to_foreground_raw(_hwnd: isize) {}
 
+/// Restore a minimized D2R window by PID without stealing foreground focus.
+/// Minimized windows keep WS_VISIBLE, so `find_game_hwnd` still resolves them.
+/// Returns the handle so callers that need focus can reuse it.
+#[cfg(target_os = "windows")]
+pub fn restore_game_window_by_pid(pid: u32) -> Option<isize> {
+    use std::time::{Duration, Instant};
+    let hwnd = find_game_hwnd(pid)?;
+    extern "system" {
+        fn ShowWindowAsync(hwnd: isize, command: i32) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn IsWindow(hwnd: isize) -> i32;
+    }
+    unsafe {
+        if hwnd == 0 || IsWindow(hwnd) == 0 {
+            return None;
+        }
+        if IsIconic(hwnd) != 0 {
+            if ShowWindowAsync(hwnd, 9 /* SW_RESTORE */) == 0 {
+                return None;
+            }
+            let deadline = Instant::now() + Duration::from_millis(400);
+            while IsIconic(hwnd) != 0 {
+                if IsWindow(hwnd) == 0 || Instant::now() >= deadline {
+                    crate::logger::log_msg(
+                        "WARN",
+                        "RoomAutomation",
+                        &format!("窗口 {hwnd} 异步恢复超时，跳过本次恢复"),
+                    );
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Some(hwnd)
+    }
+}
+
+/// Minimize a D2R window by PID. Only acts on a live, non-minimized window.
+#[cfg(target_os = "windows")]
+pub fn minimize_game_window_by_pid(pid: u32) -> bool {
+    use std::time::{Duration, Instant};
+    let Some(hwnd) = find_game_hwnd(pid) else {
+        return false;
+    };
+    extern "system" {
+        fn ShowWindowAsync(hwnd: isize, command: i32) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn IsWindow(hwnd: isize) -> i32;
+    }
+    unsafe {
+        if hwnd == 0 || IsWindow(hwnd) == 0 {
+            return false;
+        }
+        if IsIconic(hwnd) == 0 && ShowWindowAsync(hwnd, 6 /* SW_MINIMIZE */) == 0 {
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while IsIconic(hwnd) == 0 {
+            if IsWindow(hwnd) == 0 || Instant::now() >= deadline {
+                crate::logger::log_msg(
+                    "WARN",
+                    "RoomAutomation",
+                    &format!("窗口 {hwnd} 异步最小化超时"),
+                );
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn restore_game_window_by_pid(_pid: u32) -> Option<isize> {
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn minimize_game_window_by_pid(_pid: u32) -> bool {
+    false
+}
+
 /// 根据窗口标题查找可见窗口并置顶（核心逻辑，可被其他模块调用）
 /// 通过 rename_game_window 已将游戏窗口标题改为账号昵称
 pub fn bring_window_by_title_to_front_logic(window_title: &str) -> bool {
