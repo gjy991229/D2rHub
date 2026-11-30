@@ -851,6 +851,44 @@ impl RoomAutomationManager {
         self.snapshot.read().clone()
     }
 
+    /// Wait until the follower client has had time to load the room, then trim
+    /// its working set and minimize it. The join-command ack is not a loading
+    /// signal: minimizing at that point can cut off texture streaming.
+    fn schedule_post_join_window_cleanup(
+        &self,
+        account_id: &str,
+        pid: u32,
+        delay_secs: f64,
+        cancel: &Arc<CancellationSignal>,
+    ) {
+        let delay = if delay_secs.is_finite() {
+            Duration::from_secs_f64(delay_secs.clamp(0.0, 120.0))
+        } else {
+            Duration::from_secs(20)
+        };
+        if delay.is_zero() {
+            Self::post_join_window_cleanup(&self.host, account_id, pid);
+            return;
+        }
+        let cancel = Arc::clone(cancel);
+        let host = Arc::clone(&self.host);
+        let account_id = account_id.to_string();
+        std::thread::spawn(move || {
+            if cancel.wait(delay) {
+                return;
+            }
+            Self::post_join_window_cleanup(&host, &account_id, pid);
+        });
+    }
+
+    fn post_join_window_cleanup(host: &Arc<dyn RuntimeHost>, account_id: &str, pid: u32) {
+        #[cfg(target_os = "windows")]
+        crate::infrastructure::memory_trim::trim_working_set_by_pid(pid, account_id);
+        #[cfg(not(target_os = "windows"))]
+        let _ = account_id;
+        host.minimize_participant(pid);
+    }
+
     pub(crate) fn get_status(&self) -> WorkflowStatus {
         self.workflow.lock().snapshot()
     }
@@ -1825,7 +1863,12 @@ impl RoomAutomationManager {
             match result {
                 Ok(()) => {
                     if config.minimize_followers_after_join {
-                        self.host.minimize_participant(pid);
+                        self.schedule_post_join_window_cleanup(
+                            &account_id,
+                            pid,
+                            config.minimize_followers_delay_secs,
+                            &cancel,
+                        );
                     }
                     match self
                         .workflow
@@ -1893,7 +1936,12 @@ impl RoomAutomationManager {
             for (account_id, pid, result) in result_receiver {
                 let delivered = result.is_ok();
                 if delivered && config.minimize_followers_after_join {
-                    self.host.minimize_participant(pid);
+                    self.schedule_post_join_window_cleanup(
+                        &account_id,
+                        pid,
+                        config.minimize_followers_delay_secs,
+                        &cancel,
+                    );
                 }
                 if let Err(error) = &result {
                     crate::logger::log_msg(

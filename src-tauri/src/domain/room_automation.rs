@@ -143,6 +143,13 @@ fn default_minimize_followers_after_join() -> bool {
     true
 }
 
+/// Wait for the follower game to finish loading before trimming/minimizing it.
+/// Reusing the game's join command as the completion signal is too early: the
+/// client is still streaming textures while it enters the room.
+fn default_minimize_followers_delay_secs() -> f64 {
+    20.0
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FollowerJoinMode {
@@ -228,10 +235,14 @@ pub struct RoomAutomationConfig {
     pub follower_join_mode: FollowerJoinMode,
     #[serde(default = "default_follower_join_interval_secs")]
     pub follower_join_interval_secs: f64,
-    /// Minimize each follower window once its join command has been delivered.
-    /// Missing fields in legacy sidecars default to enabled.
+    /// Trim and minimize each follower window after its join command has been
+    /// delivered. Missing fields in legacy sidecars default to enabled.
     #[serde(default = "default_minimize_followers_after_join")]
     pub minimize_followers_after_join: bool,
+    /// Seconds to wait after the join command before trimming and minimizing.
+    /// Clamped to 0..=120 at use time; missing fields default to 20 seconds.
+    #[serde(default = "default_minimize_followers_delay_secs")]
+    pub minimize_followers_delay_secs: f64,
     #[serde(default = "default_primary_shortcut")]
     pub shortcut: String,
     #[serde(default = "default_followers_shortcut")]
@@ -273,6 +284,7 @@ impl Default for RoomAutomationConfig {
             follower_join_mode: FollowerJoinMode::default(),
             follower_join_interval_secs: default_follower_join_interval_secs(),
             minimize_followers_after_join: default_minimize_followers_after_join(),
+            minimize_followers_delay_secs: default_minimize_followers_delay_secs(),
             shortcut: default_primary_shortcut(),
             join_shortcut: default_followers_shortcut(),
             name_prefix: default_name_prefix(),

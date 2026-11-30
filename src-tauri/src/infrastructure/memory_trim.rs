@@ -115,6 +115,69 @@ impl PendingMemoryTrim {
     }
 }
 
+/// Trim a single already-running game process by PID.
+///
+/// `SW_MINIMIZE` only changes window state; it does not release memory. Call
+/// this after the follower has finished loading its room, before minimizing.
+pub(crate) fn trim_working_set_by_pid(pid: u32, account_id: &str) {
+    let result = (|| -> Result<String, String> {
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA | PROCESS_SYNCHRONIZE,
+                false,
+                pid,
+            )
+        }
+        .map_err(|error| error.to_string())?;
+        // Keep the process object alive for the whole operation. PID reuse is
+        // guarded by the executable-name check below.
+        let _process = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+        let mut image = vec![0u16; 32_768];
+        let mut length = image.len() as u32;
+        unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(image.as_mut_ptr()),
+                &mut length,
+            )
+        }
+        .map_err(|error| error.to_string())?;
+        let actual =
+            std::path::PathBuf::from(std::ffi::OsString::from_wide(&image[..length as usize]));
+        if !actual
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("D2R.exe"))
+        {
+            return Err("目标进程不是 D2R.exe，跳过裁剪".to_string());
+        }
+        if unsafe { WaitForSingleObject(handle, 0) } != WAIT_TIMEOUT {
+            return Err("目标进程已退出，跳过裁剪".to_string());
+        }
+        let _guard = TRIM_LOCK.lock();
+        let before = working_set_mib(handle);
+        unsafe { EmptyWorkingSet(handle) }.map_err(|error| error.to_string())?;
+        let after = working_set_mib(handle);
+        Ok(format!(
+            "{before} → {after} MiB（即时工作集，不代表整机释放量）"
+        ))
+    })();
+
+    match result {
+        Ok(detail) => crate::logger::log_msg(
+            "INFO",
+            "MemoryTrim",
+            &format!("[Account {account_id}] PID {pid}: 跟房后工作集整理完成：{detail}"),
+        ),
+        Err(error) => crate::logger::log_msg(
+            "WARN",
+            "MemoryTrim",
+            &format!("[Account {account_id}] PID {pid}: 跟房后工作集整理跳过：{error}"),
+        ),
+    }
+}
+
 pub(crate) struct BatchMemoryTrim {
     processes: Vec<std::sync::Arc<PendingMemoryTrim>>,
     successful: usize,
