@@ -38,6 +38,15 @@ it("navigates the mini action menu with arrows and restores its trigger on Escap
   expect(document.activeElement).toBe(trigger);
 });
 
+it("shows the account's Mod name next to its nickname", () => {
+  useAccounts.setState({ accounts: [
+    { id: "one", display_name: "Main", initialized: true, auth_mode: "token", mod_args: "-mod miniS -txt" } as AccountMeta,
+  ] });
+  renderMini();
+  const row = screen.getByText("Main").closest(".mini-account")!;
+  expect(row.querySelector(".mini-account-mod")?.textContent).toBe("miniS");
+});
+
 it("starts a mini row with its saved scheme and only the requested account", async () => {
   const accounts = ["one", "two"].map(id => ({ id, initialized: true, auth_mode: "token" } as AccountMeta));
   useAccounts.setState({ accounts });

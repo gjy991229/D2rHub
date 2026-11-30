@@ -10,6 +10,7 @@ import { sortAccountsByCardOrder } from "../../utils/accountOrder";
 import { accountRegionLabel, requiresTokenMigration } from "../../utils/regionPaths";
 import { inspectLaunchGroup, launchGroupAccountIds, launchGroupIssueDetails } from "../../utils/launchGroups";
 import { optionalFeaturesAreAvailable } from "../../features/profile/featureProfile";
+import { accountModLabel } from "../../features/modCapsules/model";
 import { roomAutomationGateway } from "../../features/roomAutomation/gateway";
 import type { RoomAutomationWorkflowStatus } from "../../features/roomAutomation/types";
 import { showToast } from "../ui/Toast";
@@ -210,8 +211,9 @@ export function MiniDashboard(props: MiniDashboardProps) {
           : needsConfig ? copy("待配置", "Needs setup") : failure ? copy("启动失败", "Launch failed") : copy("未运行", "Stopped");
         const label = active ? copy("启动中", "Starting") : account.is_running ? copy("切回", "Switch")
           : needsConfig ? copy("配置", "Setup") : failure ? copy("重试", "Retry") : copy("启动", "Start");
+        const modLabel = accountModLabel(account, props.modCapsulePool ?? null, english);
         return <article key={account.id} className="mini-account" data-state={active ? "busy" : account.is_running ? "running" : needsConfig ? "warning" : failure ? "error" : "idle"}>
-          <div className="mini-account-copy"><strong title={account.display_name || account.id}>{account.display_name || account.id}</strong>
+          <div className="mini-account-copy"><strong title={account.display_name || account.id}>{account.display_name || account.id}<span className="mini-account-mod" title={modLabel}>{modLabel}</span></strong>
             <div className="mini-account-meta"><span className="hig-badge hig-badge-neutral">{english ? regionLabels[accountRegionLabel(account.region)] : accountRegionLabel(account.region)}</span>
               <span className="mini-status" title={failure || status}>{active ? <LoaderCircle size={10} className="animate-spin" aria-hidden="true" /> : <Circle size={6} fill="currentColor" aria-hidden="true" />}<span>{status}</span></span></div>
           </div>

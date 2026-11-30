@@ -6,9 +6,11 @@ import "../../styles/accountModPicker.css";
 
 import type { AccountMeta, LaunchGroupMember, ModCapsulePool } from "../../store/types";
 import {
+  accountModLabel,
   capsuleFeatureLabels,
   capsuleSelectionForAccount,
   compatibleCapsulesForAccount,
+  legacyModArgumentsLabel,
 } from "../../features/modCapsules/model";
 import { useI18n } from "../../i18n";
 import { useGlobalConfig } from "../../store/globalConfig";
@@ -26,11 +28,6 @@ interface AccountModEditorProps {
   onSchemeMemberChange?: (id: string, patch: Partial<LaunchGroupMember>) => void;
   onAssign?: (accountId: string, capsuleId: string | null) => Promise<unknown>;
   onOpenModManager?: (action?: "add", edition?: string | null) => void;
-}
-
-function legacyLabel(argumentsValue: string, isEnglish: boolean): string {
-  const match = /(?:^|\s)-mod(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s]+))/i.exec(argumentsValue);
-  return match?.[1] || match?.[2] || match?.[3] || (isEnglish ? "Custom arguments" : "自定义参数");
 }
 
 export function AccountModEditor({
@@ -61,9 +58,9 @@ export function AccountModEditor({
   const selection = capsuleSelectionForAccount(modCapsulePool, account.id);
   const capsules = compatibleCapsulesForAccount(modCapsulePool, account.id);
   const selected = capsules.find((capsule) => capsule.launch_arguments.trim() === activeArguments.trim()) ?? null;
-  const activeLabel = activeArguments.trim()
-    ? selected?.name ?? legacyLabel(activeArguments, isEnglish)
-    : isEnglish ? "Original" : "原版";
+  const activeLabel = isSelectionMode
+    ? (activeArguments.trim() ? legacyModArgumentsLabel(activeArguments, isEnglish) : isEnglish ? "Original" : "原版")
+    : accountModLabel(account, modCapsulePool, isEnglish);
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;

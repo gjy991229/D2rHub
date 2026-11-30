@@ -1769,6 +1769,8 @@ async fn prepare_bnet_environment(
         emit("launch", "ok", "战网客户端已启动，进入进程与 Agent 监控...");
     } else {
         let mut bnet_ready = false;
+        let mut window_missing_since: Option<std::time::Instant> = None;
+        let mut relaunched_sleeping_client = false;
         for i in 1..=60 {
             if is_cancelled(state, cancellation_ticket) {
                 emit("done", "error", "已取消，正在保存状态...");
@@ -1783,7 +1785,10 @@ async fn prepare_bnet_environment(
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             let count =
                 crate::infrastructure::system::count_bnet_processes_for_path(&battle_net_path);
-            if count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD {
+            let window_visible =
+                crate::infrastructure::system::battle_net_window_for_path(&battle_net_path)
+                    .is_some();
+            if count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD && window_visible {
                 bnet_ready = true;
                 emit(
                     "launch",
@@ -1792,11 +1797,48 @@ async fn prepare_bnet_environment(
                 );
                 break;
             }
+            if count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD && !window_visible {
+                let since = window_missing_since.get_or_insert_with(std::time::Instant::now);
+                // Background processes can satisfy the count threshold while the
+                // client is asleep with no usable window. Restart it once instead
+                // of leaving the account in a state that needs manual re-init.
+                if !relaunched_sleeping_client
+                    && since.elapsed() >= std::time::Duration::from_secs(8)
+                {
+                    emit(
+                        "launch",
+                        "running",
+                        "战网后台已就绪但窗口未出现，正在重新拉起战网...",
+                    );
+                    let retry_context = context.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        kill_battle_net_for_context(&retry_context, false)
+                    })
+                    .await;
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    let retry_path = battle_net_path.clone();
+                    let _ = tokio::task::spawn_blocking(move || Command::new(&retry_path).spawn())
+                        .await;
+                    relaunched_sleeping_client = true;
+                    window_missing_since = None;
+                }
+            } else {
+                window_missing_since = None;
+            }
             if i % 5 == 0 {
                 emit(
                     "launch",
                     "running",
-                    &format!("等待战网登录... ({}s, {}进程)", i, count),
+                    &format!(
+                        "等待战网登录... ({}s, {}进程, 窗口{})",
+                        i,
+                        count,
+                        if window_visible {
+                            "已出现"
+                        } else {
+                            "未出现"
+                        }
+                    ),
                 );
             }
         }

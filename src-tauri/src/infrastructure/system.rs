@@ -605,7 +605,7 @@ pub(crate) fn executable_paths_match(actual: &std::path::Path, expected: &std::p
     paths_have_same_identity(actual, expected)
 }
 
-fn count_bnet_in_for_path(sys: &System, battle_net_path: &str) -> usize {
+fn bnet_pids_for_path(sys: &System, battle_net_path: &str) -> Vec<u32> {
     let expected = std::path::Path::new(battle_net_path);
     sys.processes()
         .values()
@@ -618,13 +618,74 @@ fn count_bnet_in_for_path(sys: &System, battle_net_path: &str) -> usize {
                     .exe()
                     .is_some_and(|actual| executable_paths_match(actual, expected))
         })
-        .count()
+        .map(|process| process.pid().as_u32())
+        .collect()
+}
+
+fn count_bnet_in_for_path(sys: &System, battle_net_path: &str) -> usize {
+    bnet_pids_for_path(sys, battle_net_path).len()
 }
 
 pub fn count_bnet_processes_for_path(battle_net_path: &str) -> usize {
     let mut sys = shared_system().lock().unwrap_or_else(|e| e.into_inner());
     sys.refresh_processes(ProcessesToUpdate::All);
     count_bnet_in_for_path(&sys, battle_net_path)
+}
+
+/// Find a visible top-level window owned by the specified Battle.net client.
+/// Process count alone can reach the login threshold while the client is still
+/// asleep with no usable window, which previously forced a manual re-init.
+#[cfg(target_os = "windows")]
+pub fn battle_net_window_for_path(battle_net_path: &str) -> Option<isize> {
+    let mut sys = shared_system().lock().unwrap_or_else(|e| e.into_inner());
+    sys.refresh_processes(ProcessesToUpdate::All);
+    let pids = bnet_pids_for_path(&sys, battle_net_path);
+    if pids.is_empty() {
+        return None;
+    }
+
+    extern "system" {
+        fn EnumWindows(
+            lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
+            l_param: isize,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, process_id: *mut u32) -> u32;
+        fn GetWindowTextW(hwnd: isize, text: *mut u16, max_count: i32) -> i32;
+    }
+
+    struct WindowSearch {
+        pids: Vec<u32>,
+        found: isize,
+    }
+    unsafe extern "system" fn visit(hwnd: isize, l_param: isize) -> i32 {
+        let search = &mut *(l_param as *mut WindowSearch);
+        if search.found != 0 || IsWindowVisible(hwnd) == 0 {
+            return if search.found == 0 { 1 } else { 0 };
+        }
+        let mut title = [0u16; 256];
+        if GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) <= 0 {
+            return 1;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if search.pids.contains(&pid) {
+            search.found = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    let mut search = WindowSearch { pids, found: 0 };
+    unsafe {
+        EnumWindows(visit, &mut search as *mut WindowSearch as isize);
+    }
+    (search.found != 0).then_some(search.found)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn battle_net_window_for_path(_battle_net_path: &str) -> Option<isize> {
+    None
 }
 
 // ── Windows API 按键模拟与窗口控制（纯 Rust，零外部进程）──
