@@ -32,11 +32,11 @@ describe("Battle.net retention after multi-account launch", () => {
     const user = userEvent.setup();
     render(<Harness accounts={[]} />);
     await user.click(screen.getByText(/^高级启动兼容设置/));
-    const delay = screen.getByRole("radio", { name: "延时结束 Agent" });
+    const delay = screen.getByRole("radio", { name: "延时兜底" });
     await user.click(delay);
     await user.keyboard("{ArrowRight}");
-    expect((screen.getByRole("radio", { name: "按客户端数量结束" }) as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByRole("radiogroup", { name: "战网客户端运行数阈值" })).toBeTruthy();
+    expect((screen.getByRole("radio", { name: "立即兜底" }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole("radiogroup", { name: "Agent 兜底策略" })).toBeTruthy();
   });
 
   it("offers initialized Battle.net accounts in card order and defaults to off", () => {
