@@ -101,15 +101,15 @@ export function LaunchStrategyPanel({ config, accounts, updateConfig }: LaunchSt
         <p className="text-2xs text-text-muted">自动模式按网络地区选择；首选源失败时切换备用源，取消下载不会重试。</p>
       </section>
       <details className="spatial-panel p-3 space-y-2" >
-        <summary className="settings-advanced-summary">高级启动兼容设置 <span>遇到战网多开问题时调整</span></summary>
+        <summary className="settings-advanced-summary">高级启动兼容设置 <span>仅关锁失败时生效</span></summary>
         <div>
-          <h2 id="agent-strategy-title" className="text-sm font-semibold text-text-secondary block mb-1">多开 Agent 限制行为</h2>
-          <p className="text-2xs text-text-muted">防止启动多个战网客户端冲突的控制策略</p>
+          <h2 id="agent-strategy-title" className="text-sm font-semibold text-text-secondary block mb-1">关锁失败后的 Agent 兜底</h2>
+          <p className="text-2xs text-text-muted">主路线直接关闭 D2R 单实例锁句柄；仅当关锁连续失败时，才按此策略处理 Agent。</p>
         </div>
 
-        <div className="launch-agent-options" role="radiogroup" aria-label="Agent 限制行为" data-i18n-skip>
+        <div className="launch-agent-options" role="radiogroup" aria-label="Agent 兜底策略" data-i18n-skip>
           {[1, 2, 3].map(mode => {
-            const label = mode === 1 ? (en ? "End after a delay" : "延时结束 Agent") : mode === 2 ? (en ? "End at client limit" : "按客户端数量结束") : (en ? "Keep Agent running" : "保留 Agent");
+            const label = mode === 1 ? (en ? "Fallback after a delay" : "延时兜底") : mode === 2 ? (en ? "Immediate fallback" : "立即兜底") : (en ? "No fallback" : "不兜底");
             const active = (config.agent_mode ?? 1) === mode;
             return (
               <label
@@ -127,7 +127,7 @@ export function LaunchStrategyPanel({ config, accounts, updateConfig }: LaunchSt
 
         {(config.agent_mode ?? 1) === 1 && (
           <div className="border-t border-border-default/50 pt-3 space-y-2">
-            <span className="text-xs text-text-muted font-medium block" data-i18n-skip>{en ? "Delay before ending Agent (seconds)" : "检测到 Agent 后等待时间（秒）"}</span>
+            <span className="text-xs text-text-muted font-medium block" data-i18n-skip>{en ? "Delay before fallback (seconds)" : "关锁失败后等待时间（秒）"}</span>
             <div className="flex items-center gap-3">
               <RangeSlider
                 aria-label="Agent 终止延迟"
@@ -142,29 +142,13 @@ export function LaunchStrategyPanel({ config, accounts, updateConfig }: LaunchSt
                 {(config.agent_delay_secs ?? 1).toFixed(1)}s
               </span>
             </div>
-            <p className="text-2xs text-text-muted">在此时间内继续进行后续挂载或登录行为而不阻塞。默认 1.0s，范围 0-30s，最小粒度 0.1s</p>
+            <p className="text-2xs text-text-muted">关锁连续失败后，等待此时间再终止 Agent 兜底。默认 1.0s，范围 0-30s，最小粒度 0.1s</p>
           </div>
         )}
 
         {(config.agent_mode ?? 1) === 2 && (
           <div className="border-t border-border-default/50 pt-3 space-y-2">
-            <span className="text-xs text-text-muted font-medium block">战网客户端运行数阈值</span>
-            <div className="launch-agent-options launch-agent-threshold" role="radiogroup" aria-label="战网客户端运行数阈值">
-              {[5, 7].map(n => {
-                const active = (config.agent_threshold ?? 5) === n;
-                return (
-                  <label
-                    key={n}
-                    className="launch-agent-choice" data-selected={active}
-                  >
-                    <input type="radio" name="agent-threshold" className="sr-only" value={n} checked={active}
-                      onChange={() => updateConfig(c => { c.agent_threshold = n; })} />
-                    ≥ {n} 运行客户端
-                  </label>
-                );
-              })}
-            </div>
-            <p className="text-2xs text-text-muted">仅当活跃战网进程数达到或超过阈值时才终结 Agent，避免多开限制发生。</p>
+            <p className="text-2xs text-text-muted">关锁连续失败后立即终止 Agent。原"客户端数量阈值"已停用，字段仅为兼容旧配置保留。</p>
           </div>
         )}
       </details>

@@ -19,7 +19,8 @@
 .mini-account:hover { background: var(--surface-hover); }
 .mini-index { align-self: flex-start; padding-top: 2px; color: var(--text-muted); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
 .mini-account-copy { flex: 1; min-width: 0; }
-.mini-account-copy > strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: 600; }
+.mini-account-copy > strong { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: 600; }
+.mini-account-mod { flex-shrink: 0; margin-left: 2px; color: var(--text-muted); font-size: var(--text-2xs); font-weight: 500; white-space: nowrap; }
 .mini-account-meta { display: flex; align-items: center; gap: 8px; margin-top: 5px; min-width: 0; }
 .mini-account-meta .hig-badge { flex-shrink: 0; font-size: var(--text-2xs); }
 .mini-status { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-2xs); color: var(--text-muted); }

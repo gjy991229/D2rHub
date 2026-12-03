@@ -38,6 +38,58 @@ it("navigates the mini action menu with arrows and restores its trigger on Escap
   expect(document.activeElement).toBe(trigger);
 });
 
+it("shows the account's Mod name after the status when all accounts is selected", () => {
+  useAccounts.setState({ accounts: [
+    { id: "one", display_name: "Main", initialized: true, auth_mode: "token", mod_args: "-mod miniS -txt" } as AccountMeta,
+  ] });
+  renderMini();
+  const row = screen.getByText("Main").closest(".mini-account")!;
+  const meta = row.querySelector(".mini-account-meta")!;
+  const status = meta.querySelector(".mini-status")!;
+  const mod = meta.querySelector(".mini-account-mod")!;
+  expect(mod.textContent).toBe("miniS");
+  expect(status.nextElementSibling).toBe(mod);
+  expect(row.querySelector("strong")?.textContent).toBe("Main");
+});
+
+it("follows the launch scheme's Mod name instead of the account default", () => {
+  useAccounts.setState({ accounts: [
+    { id: "one", display_name: "Main", initialized: true, auth_mode: "token", mod_args: "-mod AccountDefault -txt" } as AccountMeta,
+  ] });
+  useGlobalConfig.setState({ config: {
+    ...useGlobalConfig.getState().config!,
+    launch_groups: [{ id: "scheme", name: "Scheme", account_ids: ["one"],
+      members: [{ account_id: "one", mod_args: "-mod SchemeMod" }] }],
+  } });
+  try {
+    renderMini();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "scheme" } });
+    const row = screen.getByText("Main").closest(".mini-account")!;
+    expect(row.querySelector(".mini-account-mod")?.textContent).toBe("SchemeMod");
+  } finally {
+    localStorage.removeItem("d2rhub-mini-launch-group");
+  }
+});
+
+it("shows Original when a launch scheme explicitly clears the Mod", () => {
+  useAccounts.setState({ accounts: [
+    { id: "one", display_name: "Main", initialized: true, auth_mode: "token", mod_args: "-mod AccountDefault" } as AccountMeta,
+  ] });
+  useGlobalConfig.setState({ config: {
+    ...useGlobalConfig.getState().config!,
+    launch_groups: [{ id: "scheme", name: "Scheme", account_ids: ["one"],
+      members: [{ account_id: "one", mod_args: "" }] }],
+  } });
+  try {
+    renderMini();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "scheme" } });
+    const row = screen.getByText("Main").closest(".mini-account")!;
+    expect(row.querySelector(".mini-account-mod")?.textContent).toBe("Original");
+  } finally {
+    localStorage.removeItem("d2rhub-mini-launch-group");
+  }
+});
+
 it("starts a mini row with its saved scheme and only the requested account", async () => {
   const accounts = ["one", "two"].map(id => ({ id, initialized: true, auth_mode: "token" } as AccountMeta));
   useAccounts.setState({ accounts });

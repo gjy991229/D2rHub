@@ -8,8 +8,9 @@ import { useLaunch } from "../../store/launch";
 import type { AccountMeta, ModCapsulePool } from "../../store/types";
 import { sortAccountsByCardOrder } from "../../utils/accountOrder";
 import { accountRegionLabel, requiresTokenMigration } from "../../utils/regionPaths";
-import { inspectLaunchGroup, launchGroupAccountIds, launchGroupIssueDetails } from "../../utils/launchGroups";
+import { inspectLaunchGroup, launchGroupAccountIds, launchGroupIssueDetails, materializeLaunchGroupMembers } from "../../utils/launchGroups";
 import { optionalFeaturesAreAvailable } from "../../features/profile/featureProfile";
+import { accountModLabel } from "../../features/modCapsules/model";
 import { roomAutomationGateway } from "../../features/roomAutomation/gateway";
 import type { RoomAutomationWorkflowStatus } from "../../features/roomAutomation/types";
 import { showToast } from "../ui/Toast";
@@ -71,6 +72,11 @@ export function MiniDashboard(props: MiniDashboardProps) {
   const group = groups.find(item => item.id === groupId);
   const availability = group ? inspectLaunchGroup(group, accounts, config, props.modCapsulePool) : null;
   const members = group ? new Set(launchGroupAccountIds(group)) : null;
+  // With "all accounts" the nickname and Mod follow the full dashboard's own
+  // account value; a chosen scheme overrides both with its member snapshot.
+  const schemeModArgs = group
+    ? new Map(materializeLaunchGroupMembers(group, accounts).map(member => [member.account_id, member.mod_args ?? ""]))
+    : null;
   const visible = sortAccountsByCardOrder(accounts).filter(account => !members || members.has(account.id));
   const eligible = (account: AccountMeta) => account.initialized
     && !requiresTokenMigration(account.auth_mode, account.region, config);
@@ -210,10 +216,13 @@ export function MiniDashboard(props: MiniDashboardProps) {
           : needsConfig ? copy("待配置", "Needs setup") : failure ? copy("启动失败", "Launch failed") : copy("未运行", "Stopped");
         const label = active ? copy("启动中", "Starting") : account.is_running ? copy("切回", "Switch")
           : needsConfig ? copy("配置", "Setup") : failure ? copy("重试", "Retry") : copy("启动", "Start");
+        const modLabel = accountModLabel(account, props.modCapsulePool ?? null, english, schemeModArgs?.get(account.id));
         return <article key={account.id} className="mini-account" data-state={active ? "busy" : account.is_running ? "running" : needsConfig ? "warning" : failure ? "error" : "idle"}>
-          <div className="mini-account-copy"><strong title={account.display_name || account.id}>{account.display_name || account.id}</strong>
+          <div className="mini-account-copy">
+            <strong title={account.display_name || account.id}>{account.display_name || account.id}</strong>
             <div className="mini-account-meta"><span className="hig-badge hig-badge-neutral">{english ? regionLabels[accountRegionLabel(account.region)] : accountRegionLabel(account.region)}</span>
-              <span className="mini-status" title={failure || status}>{active ? <LoaderCircle size={10} className="animate-spin" aria-hidden="true" /> : <Circle size={6} fill="currentColor" aria-hidden="true" />}<span>{status}</span></span></div>
+              <span className="mini-status" title={failure || status}>{active ? <LoaderCircle size={10} className="animate-spin" aria-hidden="true" /> : <Circle size={6} fill="currentColor" aria-hidden="true" />}<span>{status}</span></span>
+              <span className="mini-account-mod" title={modLabel}>{modLabel}</span></div>
           </div>
           <button className="control-btn mini-account-action" disabled={props.busy || active || (!account.is_running && !needsConfig && (dispatching || launch.launching || saving || availability?.can_launch === false))}
             aria-label={`${label} ${account.display_name || account.id}`} onClick={() => {

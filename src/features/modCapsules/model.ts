@@ -1,4 +1,5 @@
 import type {
+  AccountMeta,
   ModCapsule,
   ModCapsuleAccountSelection,
   ModCapsulePool,
@@ -50,6 +51,25 @@ export function capsuleBaseModLabel(capsule: ModCapsule, isEnglish = false): str
     return isEnglish ? "Source unverified" : "来源待确认";
   }
   return sourceName;
+}
+
+export function legacyModArgumentsLabel(argumentsValue: string, isEnglish = false): string {
+  const match = /(?:^|\s)-mod(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s]+))/i.exec(argumentsValue);
+  return match?.[1] || match?.[2] || match?.[3] || (isEnglish ? "Custom arguments" : "自定义参数");
+}
+
+/** Human-readable Mod name shown beside an account, shared by full and mini dashboards. */
+export function accountModLabel(
+  account: Pick<AccountMeta, "id" | "mod_args">,
+  pool: ModCapsulePool | null,
+  isEnglish = false,
+  activeArguments: string = account.mod_args ?? "",
+): string {
+  const trimmed = activeArguments.trim();
+  if (!trimmed) return isEnglish ? "Original" : "原版";
+  const selected = compatibleCapsulesForAccount(pool, account.id)
+    .find((capsule) => capsule.launch_arguments.trim() === trimmed);
+  return selected?.name ?? legacyModArgumentsLabel(trimmed, isEnglish);
 }
 
 export function capsuleSelectionForAccount(
