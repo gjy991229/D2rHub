@@ -1,5 +1,5 @@
 import { AlertCircle, ChevronDown, Trash2 } from "lucide-react";
-import { useState, useEffect, useId, useRef } from "react";
+import { useState, useEffect, useId } from "react";
 import type { LaunchLog } from "../../store/launch";
 import type { AccountMeta } from "../../store/types";
 import "./launchProgress.css";
@@ -14,21 +14,13 @@ interface Props {
 
 export function LaunchProgressView({ accounts, logs, onClear, revealRevision = 0, language }: Props) {
   const english = language === "en-US";
+  // Collapsed by default. A launch failure increments revealRevision to open it.
   const [expanded, setExpanded] = useState(false);
-  const userCollapsed = useRef(false);
   const logId = useId();
 
   useEffect(() => {
-    if (revealRevision > 0) { userCollapsed.current = false; setExpanded(true); }
+    if (revealRevision > 0) setExpanded(true);
   }, [revealRevision]);
-
-  // New output reveals the timeline; it stays readable until the user closes it.
-  useEffect(() => {
-    if (logs.length === 0) userCollapsed.current = false;
-    if (logs.length > 0 && !userCollapsed.current) {
-      setExpanded(true);
-    }
-  }, [logs.length]);
 
   if (logs.length === 0) return null;
 
@@ -53,7 +45,7 @@ export function LaunchProgressView({ accounts, logs, onClear, revealRevision = 0
         type="button"
         aria-expanded={expanded}
         aria-controls={logId}
-        onClick={() => setExpanded(prev => { userCollapsed.current = prev; return !prev; })}
+        onClick={() => setExpanded(prev => !prev)}
         className="w-full flex items-center gap-2 px-3.5 py-2 text-left hover:bg-surface-hover transition-colors"
       >
         <ChevronDown size={12}

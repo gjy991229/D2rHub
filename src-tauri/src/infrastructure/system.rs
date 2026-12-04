@@ -415,6 +415,21 @@ unsafe fn get_system_handles() -> Result<Vec<SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX>,
     Ok(handles)
 }
 
+/// Event 对象的类型索引在同一次系统运行内保持稳定。
+/// 每次关锁扫描都重新探测会多做一次全系统句柄枚举，这里只探测一次。
+static EVENT_TYPE_INDEX: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+/// 取 Event 类型索引，探测一次后缓存复用。
+/// 探测失败时不写入缓存，下一次调用会重新尝试，避免把一次偶发失败固化下来。
+fn event_type_index() -> Result<u16, AppError> {
+    if let Some(index) = EVENT_TYPE_INDEX.get() {
+        return Ok(*index);
+    }
+    let index = unsafe { detect_event_type_index()? };
+    let _ = EVENT_TYPE_INDEX.set(index);
+    Ok(index)
+}
+
 unsafe fn detect_event_type_index() -> Result<u16, AppError> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -503,102 +518,133 @@ unsafe fn get_object_name(handle: *mut c_void) -> Result<Option<String>, AppErro
     ))
 }
 
-/// 查询指定进程持有的 Event 句柄 (为兼容前端通信，保持函数名不变)
-pub fn find_mutex_handle(
-    pid: u32,
-    event_name: &str, // 实际传入 "DiabloII Check For Other Instances"
-) -> Result<Option<String>, AppError> {
+/// 关闭目标进程中指定名称的 Event 句柄，查找与关闭在同一次操作内完成。
+///
+/// 与 `find_mutex_handle` + `close_handle` 的两步做法相比，这里全程持有目标进程句柄，
+/// 并在关闭前重新枚举句柄表核对对象身份。原句柄若已被游戏关闭，句柄值可能被复用
+/// 给同一进程内的其他对象，此时对象地址已变，必须跳过以免误关。
+///
+/// 返回成功关闭的句柄数量；0 表示未找到目标 Event。
+pub fn close_named_event(pid: u32, event_name: &str) -> Result<usize, AppError> {
     unsafe {
-        // 获取当前系统环境下 Event 类型的索引
-        let event_index = detect_event_type_index()?;
+        let event_index = event_type_index()?;
 
-        let target_process_handle = OpenProcess(0x0040, 0, pid); // PROCESS_DUP_HANDLE
-        if target_process_handle.is_null() {
-            return Err(AppError::FileError(
-                "无法打开目标进程以查询互斥句柄".to_string(),
-            ));
-        }
-
-        let handles = match get_system_handles() {
-            Ok(h) => h,
-            Err(e) => {
-                CloseHandle(target_process_handle);
-                return Err(e);
-            }
-        };
-
-        let current_process = -1isize as *mut c_void;
-        let mut incomplete_reason = None;
-        for entry in handles {
-            // 严格过滤：PID 匹配且句柄类型必须是 Event
-            if entry.UniqueProcessId == pid as usize && entry.ObjectTypeIndex == event_index {
-                let mut dup_handle = std::ptr::null_mut();
-                let success = DuplicateHandle(
-                    target_process_handle,
-                    entry.HandleValue as *mut c_void,
-                    current_process,
-                    &mut dup_handle,
-                    0,
-                    0,
-                    2, // DUPLICATE_SAME_ACCESS
-                );
-
-                if success != 0 {
-                    let name_result = get_object_name(dup_handle);
-                    CloseHandle(dup_handle);
-                    match name_result {
-                        Ok(Some(name)) if name.contains(event_name) => {
-                            CloseHandle(target_process_handle);
-                            return Ok(Some(entry.HandleValue.to_string()));
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            incomplete_reason = Some(error.to_string());
-                        }
-                    }
-                } else {
-                    incomplete_reason = Some("复制目标进程 Event 句柄失败".to_string());
-                }
-            }
-        }
-
-        CloseHandle(target_process_handle);
-        if let Some(reason) = incomplete_reason {
-            return Err(AppError::FileError(format!("互斥句柄扫描不完整: {reason}")));
-        }
-    }
-    Ok(None)
-}
-
-/// 关闭指定进程的指定句柄
-pub fn close_handle(pid: u32, hid: &str) -> Result<(), AppError> {
-    let source_handle_val = hid
-        .parse::<usize>()
-        .map_err(|e| AppError::FileError(format!("解析句柄值失败: {}", e)))?;
-
-    unsafe {
         let target_process_handle = OpenProcess(0x0040, 0, pid); // PROCESS_DUP_HANDLE
         if target_process_handle.is_null() {
             return Err(AppError::FileError("无法打开目标进程".to_string()));
         }
 
+        let result =
+            close_named_event_in_process(target_process_handle, pid, event_index, event_name);
+        CloseHandle(target_process_handle);
+        result
+    }
+}
+
+/// 复核候选句柄在重新枚举后是否仍指向同一个对象。
+///
+/// 原句柄被游戏关闭后，Windows 可能把同一句柄值分配给进程内的其他对象。
+/// 只有句柄值与对象地址都未变化的候选才允许关闭，避免误关无关对象。
+fn confirm_still_same_objects(
+    candidates: &[(usize, usize)],
+    refreshed: &[SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX],
+    pid: u32,
+    event_index: u16,
+) -> Vec<usize> {
+    candidates
+        .iter()
+        .filter(|(handle_value, object)| {
+            refreshed.iter().any(|entry| {
+                entry.UniqueProcessId == pid as usize
+                    && entry.ObjectTypeIndex == event_index
+                    && entry.HandleValue == *handle_value
+                    && entry.Object as usize == *object
+            })
+        })
+        .map(|(handle_value, _)| *handle_value)
+        .collect()
+}
+
+/// 在已打开的目标进程句柄上执行「查找 + 身份复核 + 关闭」。
+unsafe fn close_named_event_in_process(
+    target_process_handle: *mut c_void,
+    pid: u32,
+    event_index: u16,
+    event_name: &str,
+) -> Result<usize, AppError> {
+    let current_process = -1isize as *mut c_void;
+
+    // 第一轮：定位目标 Event，记录其句柄值与对象地址。
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
+    let mut incomplete_reason: Option<String> = None;
+
+    for entry in get_system_handles()? {
+        if entry.UniqueProcessId != pid as usize || entry.ObjectTypeIndex != event_index {
+            continue;
+        }
+        let mut dup_handle = std::ptr::null_mut();
         let success = DuplicateHandle(
             target_process_handle,
-            source_handle_val as *mut c_void,
+            entry.HandleValue as *mut c_void,
+            current_process,
+            &mut dup_handle,
+            0,
+            0,
+            2, // DUPLICATE_SAME_ACCESS
+        );
+        if success == 0 {
+            incomplete_reason = Some("复制目标进程 Event 句柄失败".to_string());
+            continue;
+        }
+        let name_result = get_object_name(dup_handle);
+        CloseHandle(dup_handle);
+        match name_result {
+            Ok(Some(name)) if name.contains(event_name) => {
+                candidates.push((entry.HandleValue, entry.Object as usize));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                incomplete_reason = Some(error.to_string());
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        if let Some(reason) = incomplete_reason {
+            return Err(AppError::FileError(format!("互斥句柄扫描不完整: {reason}")));
+        }
+        return Ok(0);
+    }
+
+    // 第二轮：关闭前重新枚举，核对句柄值仍指向同一个对象。
+    // 句柄值被游戏关闭后可能被复用，此时对象地址已变，必须跳过。
+    let refreshed = get_system_handles()?;
+    let confirmed = confirm_still_same_objects(&candidates, &refreshed, pid, event_index);
+
+    let mut closed = 0usize;
+    for handle_value in confirmed {
+        let success = DuplicateHandle(
+            target_process_handle,
+            handle_value as *mut c_void,
             std::ptr::null_mut(),
             &mut std::ptr::null_mut(),
             0,
             0,
             1, // DUPLICATE_CLOSE_SOURCE
         );
-
-        CloseHandle(target_process_handle);
-
-        if success == 0 {
-            return Err(AppError::FileError("关闭远程句柄失败".to_string()));
+        if success != 0 {
+            closed += 1;
+        } else if incomplete_reason.is_none() {
+            incomplete_reason = Some("关闭远程句柄失败".to_string());
         }
     }
-    Ok(())
+
+    if closed == 0 {
+        if let Some(reason) = incomplete_reason {
+            return Err(AppError::FileError(format!("互斥句柄关闭失败: {reason}")));
+        }
+    }
+    Ok(closed)
 }
 
 pub(crate) fn executable_paths_match(actual: &std::path::Path, expected: &std::path::Path) -> bool {
@@ -2078,6 +2124,69 @@ pub fn get_visible_window_position(hwnd: isize) -> Option<(i32, i32)> {
 
 #[cfg(test)]
 mod region_process_tests {
+    use super::{confirm_still_same_objects, SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX};
+
+    fn handle_entry(
+        pid: usize,
+        handle_value: usize,
+        object: usize,
+        type_index: u16,
+    ) -> SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX {
+        SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX {
+            Object: object as *mut std::ffi::c_void,
+            UniqueProcessId: pid,
+            HandleValue: handle_value,
+            GrantedAccess: 0,
+            CreatorBackTraceIndex: 0,
+            ObjectTypeIndex: type_index,
+            HandleAttributes: 0,
+            Reserved: 0,
+        }
+    }
+
+    #[test]
+    fn unchanged_handle_and_object_survives_the_recheck() {
+        let candidates = vec![(0x100usize, 0xAAAAusize)];
+        let refreshed = vec![handle_entry(42, 0x100, 0xAAAA, 7)];
+        assert_eq!(
+            confirm_still_same_objects(&candidates, &refreshed, 42, 7),
+            vec![0x100]
+        );
+    }
+
+    #[test]
+    fn reused_handle_value_is_rejected_when_the_object_changed() {
+        // 游戏关闭原句柄后，Windows 把同一句柄值分配给了另一个对象。
+        let candidates = vec![(0x100usize, 0xAAAAusize)];
+        let refreshed = vec![handle_entry(42, 0x100, 0xBBBB, 7)];
+        assert!(confirm_still_same_objects(&candidates, &refreshed, 42, 7).is_empty());
+    }
+
+    #[test]
+    fn handle_of_another_process_or_type_is_not_confirmed() {
+        let candidates = vec![(0x100usize, 0xAAAAusize)];
+        assert!(confirm_still_same_objects(
+            &candidates,
+            &vec![handle_entry(99, 0x100, 0xAAAA, 7)],
+            42,
+            7
+        )
+        .is_empty());
+        assert!(confirm_still_same_objects(
+            &candidates,
+            &vec![handle_entry(42, 0x100, 0xAAAA, 9)],
+            42,
+            7
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn vanished_handle_is_not_confirmed() {
+        let candidates = vec![(0x100usize, 0xAAAAusize)];
+        assert!(confirm_still_same_objects(&candidates, &[], 42, 7).is_empty());
+    }
+
     #[test]
     fn runtime_directory_comes_from_the_game_executable_and_rejects_other_processes() {
         let actual = std::path::Path::new("actual-install/D2R.exe");

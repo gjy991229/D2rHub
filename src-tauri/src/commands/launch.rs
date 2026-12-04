@@ -567,47 +567,32 @@ fn spawn_mutex_removal(
     LaunchBackgroundTask(tokio::spawn(async move {
         let mut closed_at_least_once = false;
         let mut consecutive_failures = 0u32;
+        // 关锁成功后继续复查几轮，避免游戏重建同名 Event 后被漏掉。
+        let mut post_close_checks = 0u32;
+        const POST_CLOSE_CHECKS: u32 = 6;
         for _ in 0..120 {
             if is_cancelled(&state_clone, cancellation_ticket)
                 || !process.as_ref().is_some_and(|process| process.is_running())
             {
                 break;
             }
-            match crate::infrastructure::system::find_mutex_handle(pid, MUTEX_NAME) {
-                Ok(Some(hid)) => {
+            // 查找与关闭合并为一次操作，并在关闭前复核句柄身份。
+            match crate::infrastructure::system::close_named_event(pid, MUTEX_NAME) {
+                Ok(closed) if closed > 0 => {
                     mutex_state.record_found();
-                    match crate::infrastructure::system::close_handle(pid, &hid) {
-                        Ok(()) => {
-                            consecutive_failures = 0;
-                            closed_at_least_once = true;
-                            match crate::infrastructure::system::find_mutex_handle(pid, MUTEX_NAME)
-                            {
-                                Ok(None) => {
-                                    mutex_state.confirm_closed();
-                                    break;
-                                }
-                                Ok(Some(_)) => {
-                                    mutex_state.record_error("关闭后仍检测到互斥句柄");
-                                    consecutive_failures += 1;
-                                }
-                                Err(error) => {
-                                    mutex_state
-                                        .record_error(format!("确认互斥句柄清除失败: {error}"));
-                                    consecutive_failures += 1;
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            mutex_state.record_error(error.to_string());
-                            consecutive_failures += 1;
+                    consecutive_failures = 0;
+                    closed_at_least_once = true;
+                    post_close_checks = 0;
+                }
+                Ok(_) => {
+                    if closed_at_least_once {
+                        // 已关闭过且本轮没有再找到：多复查几轮确认不会重新出现。
+                        post_close_checks += 1;
+                        if post_close_checks >= POST_CLOSE_CHECKS {
+                            break;
                         }
                     }
                 }
-                Ok(None) if closed_at_least_once => {
-                    mutex_state.confirm_closed();
-                    break;
-                }
-                Ok(None) => {}
                 Err(error) => {
                     mutex_state.record_error(error.to_string());
                     consecutive_failures += 1;
@@ -618,6 +603,11 @@ fn spawn_mutex_removal(
                 mutex_state.request_fallback();
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        // 只要成功关闭过一次，就确认互斥句柄已清除。
+        // 复查期间游戏退出或任务取消都不能让队列误判为关锁失败。
+        if closed_at_least_once {
+            mutex_state.confirm_closed();
         }
     }))
 }
@@ -2692,6 +2682,11 @@ async fn launch_single(
     let mut actual_game_path = expected_game_path.clone();
     let mut sys = sysinfo::System::new(); // 优化：复用 System 实例以提高效率
     let mut agent_logged = false;
+    // 记录本次启动流程观察到的 Agent PID：Agent 兜底只终止这些进程，
+    // 避免按名称批量结束连带影响其他 Battle.net 实例。
+    let observed_agent_pids: std::sync::Arc<std::sync::Mutex<Vec<u32>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed_agent_pids_shared = observed_agent_pids.clone();
 
     let wait_start = std::time::Instant::now();
     let timeout_secs = 60;
@@ -2777,6 +2772,16 @@ async fn launch_single(
         // 2. Agent 仅观察不主动杀：主路线是直接关闭 D2R 自己的单实例锁句柄。
         // 只有在关锁失败且 agent_mode 允许兜底时，才会在后续关锁等待阶段终止 Agent。
         if !agent_logged && !status.agent_pids.is_empty() {
+            {
+                let mut observed = observed_agent_pids_shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                for pid in &status.agent_pids {
+                    if !observed.contains(pid) {
+                        observed.push(*pid);
+                    }
+                }
+            }
             agent_logged = true;
             emit(
                 "game",
@@ -3099,6 +3104,7 @@ async fn launch_single(
 
         // 兜底：直接关锁连续失败时，才按 agent_mode 终止 Agent 一次。
         // 模式 1 = 延时兜底，模式 2 = 立即兜底，模式 3 = 纯关锁不兜底。
+        // 只终止本次启动流程观察到的 Agent PID，不按名称批量结束，避免影响其他 Battle.net 实例。
         if !agent_fallback_done && config.agent_mode != 3 && mutex_state.needs_fallback() {
             agent_fallback_done = true;
             if config.agent_mode == 1 && config.agent_delay_secs > 0.0 {
@@ -3110,8 +3116,12 @@ async fn launch_single(
                 "running",
                 "直接关锁连续失败，按 agent_mode 兜底终止战网 Agent...",
             );
-            let _ = tokio::task::spawn_blocking(|| {
-                crate::commands::utils::kill_processes_by_name(&["Agent.exe"])
+            let observed_agent_pids = observed_agent_pids
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::infrastructure::process::kill_processes_by_pid(&observed_agent_pids)
             })
             .await;
             mutex_state.clear_fallback();

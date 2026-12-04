@@ -12,7 +12,10 @@ it("keeps failure details readable and separates clearing from disclosure", () =
   ]} />);
   const disclosure = screen.getByRole("button", { name: /运行日志/ });
   act(() => vi.advanceTimersByTime(10_000));
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(disclosure);
   expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("region", { name: "日志条目" })).toBeTruthy();
   fireEvent.click(disclosure);
   expect(disclosure.getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByRole("region", { name: "日志条目" })).toBeNull();
@@ -22,14 +25,18 @@ it("keeps failure details readable and separates clearing from disclosure", () =
   expect(disclosure.querySelector("button")).toBeNull();
 });
 
-it("respects a manual collapse when new logs arrive, but honors an explicit reveal", () => {
+it("stays collapsed as logs arrive and opens only on an explicit reveal", () => {
   const first = { timestamp: "2026-09-29T10:00:00Z", account_id: "a", step: "connect", status: "ok", message: "已连接" };
   const { rerender } = render(<LaunchProgressView accounts={[]} onClear={vi.fn()} logs={[first]} />);
   const disclosure = screen.getByRole("button", { name: /运行日志/ });
-  fireEvent.click(disclosure);
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
   rerender(<LaunchProgressView accounts={[]} onClear={vi.fn()} logs={[first, { ...first, status: "error", message: "发生错误" }]} />);
   expect(disclosure.getAttribute("aria-expanded")).toBe("false");
   expect(screen.getByText("有失败记录")).toBeTruthy();
   rerender(<LaunchProgressView accounts={[]} onClear={vi.fn()} logs={[first]} revealRevision={1} />);
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(disclosure);
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  rerender(<LaunchProgressView accounts={[]} onClear={vi.fn()} logs={[first]} revealRevision={2} />);
   expect(disclosure.getAttribute("aria-expanded")).toBe("true");
 });
