@@ -557,12 +557,16 @@ fn mutex_close_should_fallback(consecutive_failures: u32) -> bool {
     consecutive_failures >= 6
 }
 
-/// 关锁复查状态：只有连续 POST_CLOSE_CHECKS 次完整成功且未发现目标 Event，
-/// 才允许把互斥句柄标记为已清除。
+/// 关锁复查状态：必须先实际关闭过目标 Event，再连续 POST_CLOSE_CHECKS 次
+/// 完整成功且未发现目标 Event，才允许把互斥句柄标记为已清除。
+///
+/// 只靠空扫描确认会在游戏尚未创建 Event 时误报成功，导致后续实例仍被
+/// “游戏已在运行”拦住，因此 `ever_closed` 是硬性前提。
 #[derive(Default)]
 struct MutexCloseVerification {
     consecutive_failures: u32,
     post_close_checks: u32,
+    ever_closed: bool,
     confirmed_absent: bool,
 }
 
@@ -570,6 +574,10 @@ impl MutexCloseVerification {
     /// 本轮扫描完整成功，且没有发现目标 Event。
     fn record_empty_scan(&mut self) -> bool {
         self.consecutive_failures = 0;
+        // 从未关闭过任何 Event：空扫描只说明游戏还没建立互斥句柄，不能确认。
+        if !self.ever_closed {
+            return false;
+        }
         self.post_close_checks += 1;
         if self.post_close_checks >= POST_CLOSE_CHECKS {
             self.confirmed_absent = true;
@@ -579,6 +587,7 @@ impl MutexCloseVerification {
 
     /// 本轮扫描完整成功，且关闭了至少一个目标 Event。
     fn record_closed(&mut self) {
+        self.ever_closed = true;
         self.consecutive_failures = 0;
         self.post_close_checks = 0;
     }
@@ -3987,9 +3996,16 @@ mod tests {
     }
 
     #[test]
-    fn mutex_close_requires_six_consecutive_empty_scans() {
+    fn mutex_close_requires_actual_close_then_six_empty_scans() {
         let mut verification = super::MutexCloseVerification::default();
         assert!(!verification.is_confirmed());
+        // 游戏尚未创建 Event 时的空扫描不能确认关锁。
+        for _ in 0..120 {
+            assert!(!verification.record_empty_scan());
+        }
+        assert!(!verification.is_confirmed());
+
+        verification.record_closed();
         for _ in 0..5 {
             assert!(!verification.record_empty_scan());
         }
@@ -4000,6 +4016,7 @@ mod tests {
     #[test]
     fn mutex_close_rechecks_reset_on_error_and_rediscovery() {
         let mut verification = super::MutexCloseVerification::default();
+        verification.record_closed();
         for _ in 0..5 {
             verification.record_empty_scan();
         }
