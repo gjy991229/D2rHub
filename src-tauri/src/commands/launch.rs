@@ -3019,10 +3019,10 @@ async fn launch_single(
             }
         }
 
-        // 3. 登录就绪检查点使用 BNET_LOGIN_PROCESS_COUNT_THRESHOLD（当前为 7），
-        //    发送 OSI 必须沿用同一阈值。此前硬编码 > 5（即进程数 6 就发），
-        //    会在战网尚未完成登录、按钮仍为灰色时早发指令，导致战网卡在
-        //    “正在进行游戏”假状态并忽略后续所有 OSI。
+        // 3. OSI 发送阈值回退到上游 674aff5 的 `> 5`（进程数 6 即发）。
+        //    上线初期曾短暂改为 >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD（7），
+        //    但上游在“发 OSI 前杀 Agent”完整存在的前提下长期用 6 稳定运行，
+        //    早发失败的真正原因是那段 Agent 逻辑缺失，现已恢复。
         // 首轮 OSI 必须等 Agent 终止完成：否则残留会话会让战网直接进入
         // “正在进行游戏”并忽略后续所有指令。最多等 10 秒，避免 Agent
         // 始终杀不掉时把整个启动流程拖到超时。
@@ -3030,7 +3030,7 @@ async fn launch_single(
             || !agent_ever_seen
             || first_agent_killed
             || wait_start.elapsed() >= std::time::Duration::from_secs(10);
-        if status.bnet_count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD && agent_ready {
+        if status.bnet_count > 5 && agent_ready {
             let should_send = match last_launch_sent {
                 None => true,
                 Some(last) => last.elapsed() >= std::time::Duration::from_secs(5),
@@ -3059,8 +3059,8 @@ async fn launch_single(
                     "game",
                     "running",
                     &format!(
-                        "战网进程数达到 {} (>={})，正在发送游戏启动指令 ({})...",
-                        status.bnet_count, BNET_LOGIN_PROCESS_COUNT_THRESHOLD, product_code
+                        "战网进程数达到 {} (>5)，正在发送游戏启动指令 ({})...",
+                        status.bnet_count, product_code
                     ),
                 );
                 let launch_result = tokio::task::spawn_blocking(move || {
@@ -3090,7 +3090,7 @@ async fn launch_single(
                 last_launch_sent = Some(std::time::Instant::now());
             }
         } else if last_launch_sent.is_none() {
-            if status.bnet_count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD {
+            if status.bnet_count > 5 {
                 emit(
                     "game",
                     "running",
