@@ -549,10 +549,53 @@ impl Drop for LaunchBackgroundTask {
     }
 }
 
+const POST_CLOSE_CHECKS: u32 = 6;
+
 /// 原生关锁（NtQuerySystemInformation + DuplicateHandle + CloseHandle）连续失败
 /// 达到该次数后，请求 agent_mode 兜底。避免偶发单次失败就误触发杀 Agent。
 fn mutex_close_should_fallback(consecutive_failures: u32) -> bool {
     consecutive_failures >= 6
+}
+
+/// 关锁复查状态：只有连续 POST_CLOSE_CHECKS 次完整成功且未发现目标 Event，
+/// 才允许把互斥句柄标记为已清除。
+#[derive(Default)]
+struct MutexCloseVerification {
+    consecutive_failures: u32,
+    post_close_checks: u32,
+    confirmed_absent: bool,
+}
+
+impl MutexCloseVerification {
+    /// 本轮扫描完整成功，且没有发现目标 Event。
+    fn record_empty_scan(&mut self) -> bool {
+        self.consecutive_failures = 0;
+        self.post_close_checks += 1;
+        if self.post_close_checks >= POST_CLOSE_CHECKS {
+            self.confirmed_absent = true;
+        }
+        self.confirmed_absent
+    }
+
+    /// 本轮扫描完整成功，且关闭了至少一个目标 Event。
+    fn record_closed(&mut self) {
+        self.consecutive_failures = 0;
+        self.post_close_checks = 0;
+    }
+
+    /// 本轮扫描失败：既打断连续空扫描，也累积兜底所需的连续失败次数。
+    fn record_error(&mut self) {
+        self.consecutive_failures += 1;
+        self.post_close_checks = 0;
+    }
+
+    fn should_fallback(&self) -> bool {
+        mutex_close_should_fallback(self.consecutive_failures)
+    }
+
+    fn is_confirmed(&self) -> bool {
+        self.confirmed_absent
+    }
 }
 
 fn spawn_mutex_removal(
@@ -565,48 +608,38 @@ fn spawn_mutex_removal(
     let state_clone = state.clone();
     let process = crate::infrastructure::system::LaunchProcessGuard::capture(pid, executable);
     LaunchBackgroundTask(tokio::spawn(async move {
-        let mut closed_at_least_once = false;
-        let mut consecutive_failures = 0u32;
-        // 关锁成功后继续复查几轮，避免游戏重建同名 Event 后被漏掉。
-        let mut post_close_checks = 0u32;
-        const POST_CLOSE_CHECKS: u32 = 6;
+        let mut verification = MutexCloseVerification::default();
         for _ in 0..120 {
             if is_cancelled(&state_clone, cancellation_ticket)
                 || !process.as_ref().is_some_and(|process| process.is_running())
             {
+                // 游戏退出或任务取消由主启动流程处理，不能伪装成关锁成功。
                 break;
             }
             // 查找与关闭合并为一次操作，并在关闭前复核句柄身份。
             match crate::infrastructure::system::close_named_event(pid, MUTEX_NAME) {
-                Ok(closed) if closed > 0 => {
-                    mutex_state.record_found();
-                    consecutive_failures = 0;
-                    closed_at_least_once = true;
-                    post_close_checks = 0;
+                Ok(0) => {
+                    verification.record_empty_scan();
                 }
                 Ok(_) => {
-                    if closed_at_least_once {
-                        // 已关闭过且本轮没有再找到：多复查几轮确认不会重新出现。
-                        post_close_checks += 1;
-                        if post_close_checks >= POST_CLOSE_CHECKS {
-                            break;
-                        }
-                    }
+                    mutex_state.record_found();
+                    verification.record_closed();
                 }
                 Err(error) => {
                     mutex_state.record_error(error.to_string());
-                    consecutive_failures += 1;
+                    verification.record_error();
                 }
             }
             // 原生关锁路线连续失败达到阈值：让 agent_mode 兜底介入。
-            if mutex_close_should_fallback(consecutive_failures) {
+            if verification.should_fallback() {
                 mutex_state.request_fallback();
+            }
+            if verification.is_confirmed() {
+                break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
-        // 只要成功关闭过一次，就确认互斥句柄已清除。
-        // 复查期间游戏退出或任务取消都不能让队列误判为关锁失败。
-        if closed_at_least_once {
+        if verification.is_confirmed() {
             mutex_state.confirm_closed();
         }
     }))
@@ -2681,12 +2714,6 @@ async fn launch_single(
     let mut d2r_pid_opt: Option<u32> = None;
     let mut actual_game_path = expected_game_path.clone();
     let mut sys = sysinfo::System::new(); // 优化：复用 System 实例以提高效率
-    let mut agent_logged = false;
-    // 记录本次启动流程观察到的 Agent PID：Agent 兜底只终止这些进程，
-    // 避免按名称批量结束连带影响其他 Battle.net 实例。
-    let observed_agent_pids: std::sync::Arc<std::sync::Mutex<Vec<u32>>> =
-        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let observed_agent_pids_shared = observed_agent_pids.clone();
 
     let wait_start = std::time::Instant::now();
     let timeout_secs = 60;
@@ -2704,7 +2731,6 @@ async fn launch_single(
         }
 
         struct SysStatus {
-            agent_pids: Vec<u32>,
             bnet_count: usize,
             d2r_games: Vec<(u32, Option<PathBuf>)>,
         }
@@ -2713,15 +2739,12 @@ async fn launch_single(
         let (status, sys_ret) = tokio::task::spawn_blocking(move || {
             sys.refresh_processes(sysinfo::ProcessesToUpdate::All);
 
-            let mut agent_pids = Vec::new();
             let mut bnet_count = 0;
             let mut d2r_games = Vec::new();
 
             for (pid, proc) in sys.processes() {
                 let name = proc.name().to_string_lossy();
-                if name.eq_ignore_ascii_case("Agent.exe") {
-                    agent_pids.push(pid.as_u32());
-                } else if name.eq_ignore_ascii_case("Battle.net.exe") {
+                if name.eq_ignore_ascii_case("Battle.net.exe") {
                     if proc.exe().is_some_and(|actual| {
                         crate::infrastructure::system::executable_paths_match(
                             actual,
@@ -2737,7 +2760,6 @@ async fn launch_single(
 
             (
                 SysStatus {
-                    agent_pids,
                     bnet_count,
                     d2r_games,
                 },
@@ -2747,7 +2769,6 @@ async fn launch_single(
         .await
         .unwrap_or((
             SysStatus {
-                agent_pids: Vec::new(),
                 bnet_count: 0,
                 d2r_games: Vec::new(),
             },
@@ -2769,31 +2790,7 @@ async fn launch_single(
             break;
         }
 
-        // 2. Agent 仅观察不主动杀：主路线是直接关闭 D2R 自己的单实例锁句柄。
-        // 只有在关锁失败且 agent_mode 允许兜底时，才会在后续关锁等待阶段终止 Agent。
-        if !agent_logged && !status.agent_pids.is_empty() {
-            {
-                let mut observed = observed_agent_pids_shared
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                for pid in &status.agent_pids {
-                    if !observed.contains(pid) {
-                        observed.push(*pid);
-                    }
-                }
-            }
-            agent_logged = true;
-            emit(
-                "game",
-                "running",
-                &format!(
-                    "检测到战网 Agent ({} 个)，关锁主路线生效期间不主动终止",
-                    status.agent_pids.len()
-                ),
-            );
-        }
-
-        // 3. 判断 Battle.net.exe 数量是否大于 5，只有大于 5 才发送游戏启动指令
+        // 2. 判断 Battle.net.exe 数量是否大于 5，只有大于 5 才发送游戏启动指令
         if status.bnet_count > 5 {
             let should_send = match last_launch_sent {
                 None => true,
@@ -3090,6 +3087,7 @@ async fn launch_single(
     let mut key_attempts = 0u32;
     let mut mutex_logged = false;
     let mut agent_fallback_done = false;
+    let mut agent_fallback_error: Option<String> = None;
     let failure = loop {
         if is_cancelled(state, cancellation_ticket) {
             mutex_task.abort();
@@ -3104,7 +3102,7 @@ async fn launch_single(
 
         // 兜底：直接关锁连续失败时，才按 agent_mode 终止 Agent 一次。
         // 模式 1 = 延时兜底，模式 2 = 立即兜底，模式 3 = 纯关锁不兜底。
-        // 只终止本次启动流程观察到的 Agent PID，不按名称批量结束，避免影响其他 Battle.net 实例。
+        // 按进程名终止并验证退出，不维护容易失效或被复用的 PID 列表。
         if !agent_fallback_done && config.agent_mode != 3 && mutex_state.needs_fallback() {
             agent_fallback_done = true;
             if config.agent_mode == 1 && config.agent_delay_secs > 0.0 {
@@ -3116,20 +3114,28 @@ async fn launch_single(
                 "running",
                 "直接关锁连续失败，按 agent_mode 兜底终止战网 Agent...",
             );
-            let observed_agent_pids = observed_agent_pids
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                crate::infrastructure::process::kill_processes_by_pid(&observed_agent_pids)
+            let agent_result = tokio::task::spawn_blocking(|| {
+                crate::infrastructure::process::kill_processes_by_name(&["Agent.exe"])
             })
             .await;
+            match agent_result {
+                Ok(Ok(())) => emit(
+                    "mutex",
+                    "ok",
+                    "已确认 Agent 进程退出，继续等待直接关锁路线重试...",
+                ),
+                Ok(Err(error)) => {
+                    let message = format!("终止 Agent 失败：{error}；直接关锁路线继续重试");
+                    emit("mutex", "warning", &message);
+                    agent_fallback_error = Some(message);
+                }
+                Err(error) => {
+                    let message = format!("终止 Agent 后台任务失败：{error}；直接关锁路线继续重试");
+                    emit("mutex", "warning", &message);
+                    agent_fallback_error = Some(message);
+                }
+            }
             mutex_state.clear_fallback();
-            emit(
-                "mutex",
-                "running",
-                "已终止 Agent，继续等待直接关锁路线重试...",
-            );
         }
         if !game_process
             .as_ref()
@@ -3163,9 +3169,10 @@ async fn launch_single(
         }
         if start.elapsed() >= std::time::Duration::from_secs(60) {
             break Some(format!(
-                "等待登录与互斥清除超时：WEB_TOKEN 已变化 {}/2 次；互斥句柄 {}；已停止队列",
+                "等待登录与互斥清除超时：WEB_TOKEN 已变化 {}/2 次；互斥句柄 {}；Agent 兜底 {}；已停止队列",
                 monitor.change_count().unwrap_or_default(),
-                mutex_state.diagnostics()
+                mutex_state.diagnostics(),
+                agent_fallback_error.as_deref().unwrap_or("未触发或未失败")
             ));
         }
         let now = std::time::Instant::now();
@@ -3977,6 +3984,39 @@ mod tests {
         assert!(state.is_closed());
         state.request_fallback();
         assert!(!state.needs_fallback());
+    }
+
+    #[test]
+    fn mutex_close_requires_six_consecutive_empty_scans() {
+        let mut verification = super::MutexCloseVerification::default();
+        assert!(!verification.is_confirmed());
+        for _ in 0..5 {
+            assert!(!verification.record_empty_scan());
+        }
+        assert!(verification.record_empty_scan());
+        assert!(verification.is_confirmed());
+    }
+
+    #[test]
+    fn mutex_close_rechecks_reset_on_error_and_rediscovery() {
+        let mut verification = super::MutexCloseVerification::default();
+        for _ in 0..5 {
+            verification.record_empty_scan();
+        }
+        verification.record_error();
+        assert_eq!(verification.post_close_checks, 0);
+        assert!(verification.should_fallback());
+        for _ in 0..5 {
+            assert!(!verification.record_empty_scan());
+        }
+        assert!(!verification.should_fallback());
+        assert!(!verification.is_confirmed());
+
+        verification.record_closed();
+        assert_eq!(verification.post_close_checks, 0);
+        verification.record_error();
+        assert_eq!(verification.post_close_checks, 0);
+        assert!(verification.should_fallback());
     }
 
     #[test]

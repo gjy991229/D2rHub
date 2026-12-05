@@ -118,34 +118,3 @@ pub(crate) fn kill_processes_by_name(names: &[&str]) -> Result<(), crate::error:
         }
     }
 }
-
-/// 按 PID 精确终止指定进程，不影响同名的其他实例。
-///
-/// 用于 Agent 兜底：只结束本次启动流程观察到的那些 Agent，
-/// 避免连带杀掉其他 Battle.net 客户端的 Agent。
-pub(crate) fn kill_processes_by_pid(pids: &[u32]) -> Result<(), crate::error::AppError> {
-    if pids.is_empty() {
-        return Ok(());
-    }
-
-    for &pid in pids {
-        #[cfg(target_os = "windows")]
-        {
-            let _ = silent_cmd("taskkill")
-                .args(["/F", "/PID", &pid.to_string()])
-                .output();
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            let system = shared_system()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) {
-                let _ = process.kill();
-            }
-        }
-    }
-
-    Ok(())
-}
