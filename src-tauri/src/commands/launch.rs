@@ -1212,16 +1212,18 @@ fn kill_battle_net_for_context(context: &LaunchContext, flush_before_kill: bool)
     }
 }
 
-/// 取消前检查战网状态：
-/// - 已登录（进程≥7）：先优雅关闭战网让其 flush 注册表，再回写备份
-/// - 运行中但未登录：直接强杀，不回写（注册表中是刚恢复的旧数据，无保存价值）
-async fn cancel_with_cleanup(
+/// 失败/取消收尾：关闭本次安装对应的 Battle.net，确认退出后回写认证快照。
+///
+/// 回放条件只看本次安装路径下的战网进程，不按“进程数是否达到登录阈值”判断。
+/// `sync_back_to_account_inner` 自身会校验快照非空、版本与来源，验证失败时丢弃
+/// 暂存目录并保留账号旧快照，因此这里不会把空注册表或半登录状态写进账号库。
+async fn finalize_bnet_after_failed_launch(
     config: &GlobalConfig,
     context: &LaunchContext,
     account_id: &str,
     preserved_default_mod_args: Option<&str>,
-) -> LaunchResult {
-    // 取消清理只能认领当前 Launch Context 对应的 Battle.net，绝不回退到其他版本。
+    phase: &str,
+) -> Option<String> {
     let bnet_count = context
         .battle_net_executable()
         .ok()
@@ -1229,90 +1231,137 @@ async fn cancel_with_cleanup(
             crate::infrastructure::system::count_bnet_processes_for_path(&path.to_string_lossy())
         })
         .unwrap_or(0);
-    let bnet_logged_in = bnet_count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD;
-
-    if bnet_logged_in {
+    if bnet_count == 0 {
         crate::logger::log_msg(
             "INFO",
             "Launch",
             &format!(
-                "[Account {}] 取消时检测到战网已登录 ({}进程)，先关闭战网再回写认证状态...",
-                account_id, bnet_count
+                "[Account {}] {phase}：未检测到本次战网进程，跳过认证回写",
+                account_id
             ),
         );
+        return None;
+    }
 
-        // 给当前版本的 BNet 时间 flush，再只终止其进程树。
-        kill_battle_net_for_context(context, true);
+    crate::logger::log_msg(
+        "INFO",
+        "Launch",
+        &format!(
+            "[Account {}] {phase}：检测到本次战网 ({}进程)，关闭后尝试回写认证状态...",
+            account_id, bnet_count
+        ),
+    );
+    kill_battle_net_for_context(context, true);
 
-        let account_dir = match checked_account_dir(config, account_id) {
-            Ok(dir) => dir,
-            Err(res) => return res,
-        };
-        let config_clone = config.clone();
-        let account_dir_clone = account_dir.clone();
-        let preserved_default_mod_args = preserved_default_mod_args.map(str::to_string);
-        let sync_res =
-            tokio::task::spawn_blocking(move || match preserved_default_mod_args.as_deref() {
-                Some(default_mod_args) => {
-                    crate::commands::account::sync_back_to_account_preserving_mod(
-                        &account_dir_clone,
-                        &config_clone,
-                        default_mod_args,
-                    )
-                }
-                None => crate::commands::account::sync_back_to_account(
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let remaining = context
+            .battle_net_executable()
+            .ok()
+            .map(|path| {
+                crate::infrastructure::system::count_bnet_processes_for_path(
+                    &path.to_string_lossy(),
+                )
+            })
+            .unwrap_or(0);
+        if remaining == 0 {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let message = format!("{phase}：战网进程未在 10 秒内退出，拒绝回写认证快照");
+            crate::logger::log_msg(
+                "WARN",
+                "Launch",
+                &format!("[Account {account_id}] {message}"),
+            );
+            return Some(message);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+
+    let account_dir = match checked_account_dir(config, account_id) {
+        Ok(dir) => dir,
+        Err(result) => {
+            return Some(
+                result
+                    .error
+                    .unwrap_or_else(|| "账号目录无效，无法回写认证状态".to_string()),
+            )
+        }
+    };
+    let config_clone = config.clone();
+    let account_dir_clone = account_dir.clone();
+    let preserved_default_mod_args = preserved_default_mod_args.map(str::to_string);
+    let sync_res =
+        tokio::task::spawn_blocking(move || match preserved_default_mod_args.as_deref() {
+            Some(default_mod_args) => {
+                crate::commands::account::sync_back_to_account_preserving_mod(
                     &account_dir_clone,
                     &config_clone,
-                ),
-            })
-            .await;
+                    default_mod_args,
+                )
+            }
+            None => {
+                crate::commands::account::sync_back_to_account(&account_dir_clone, &config_clone)
+            }
+        })
+        .await;
 
-        match sync_res {
-            Ok(Ok(())) => {
-                crate::logger::log_msg(
-                    "INFO",
-                    "Launch",
-                    &format!("[Account {}] 取消完成，认证状态已回写", account_id),
-                );
-            }
-            Ok(Err(e)) => {
-                crate::logger::log_msg(
-                    "WARN",
-                    "Launch",
-                    &format!(
-                        "[Account {}] 取消完成，但认证状态回写失败: {}",
-                        account_id, e
-                    ),
-                );
-            }
-            Err(e) => {
-                crate::logger::log_msg(
-                    "WARN",
-                    "Launch",
-                    &format!(
-                        "[Account {}] 取消完成，但认证状态回写线程异常: {:?}",
-                        account_id, e
-                    ),
-                );
-            }
+    match sync_res {
+        Ok(Ok(())) => {
+            crate::logger::log_msg(
+                "INFO",
+                "Launch",
+                &format!("[Account {account_id}] {phase}：认证状态已回写"),
+            );
+            None
         }
-    } else if bnet_count > 0 {
-        crate::logger::log_msg(
-            "INFO",
-            "Launch",
-            &format!(
-                "[Account {}] 取消时战网未登录 ({}进程)，直接关闭不保存",
-                account_id, bnet_count
-            ),
-        );
-        kill_battle_net_for_context(context, false);
+        Ok(Err(error)) => {
+            let message = format!("{phase}：认证状态回写失败: {error}");
+            crate::logger::log_msg(
+                "WARN",
+                "Launch",
+                &format!("[Account {account_id}] {message}"),
+            );
+            Some(message)
+        }
+        Err(error) => {
+            let message = format!("{phase}：认证状态回写线程异常: {error}");
+            crate::logger::log_msg(
+                "WARN",
+                "Launch",
+                &format!("[Account {account_id}] {message}"),
+            );
+            Some(message)
+        }
+    }
+}
+
+/// 取消清理统一走失败收尾：关闭本次安装的战网并尝试回写认证状态。
+async fn cancel_with_cleanup(
+    config: &GlobalConfig,
+    context: &LaunchContext,
+    account_id: &str,
+    preserved_default_mod_args: Option<&str>,
+) -> LaunchResult {
+    let sync_error = finalize_bnet_after_failed_launch(
+        config,
+        context,
+        account_id,
+        preserved_default_mod_args,
+        "用户取消",
+    )
+    .await;
+    let mut error = "启动已被用户取消".to_string();
+    if let Some(sync_error) = sync_error {
+        error = format!("{error}；{sync_error}");
     }
 
     LaunchResult {
         account_id: account_id.to_string(),
         success: false,
         d2r_pid: None,
-        error: Some("启动已被用户取消".to_string()),
+        error: Some(error),
         mutex_killed: false,
     }
 }
@@ -2693,7 +2742,23 @@ async fn launch_single(
     .await
     {
         Ok(context) => context,
-        Err(result) => return result,
+        Err(mut result) => {
+            if let Some(sync_error) = finalize_bnet_after_failed_launch(
+                config,
+                &preflight_context,
+                account_id,
+                preserved_default_mod_args.as_deref(),
+                "战网环境准备失败",
+            )
+            .await
+            {
+                result.error = Some(match result.error {
+                    Some(error) => format!("{error}；{sync_error}"),
+                    None => sync_error,
+                });
+            }
+            return result;
+        }
     };
     let _settings_override = match apply_temporary_graphics_override(
         &context,
@@ -2701,7 +2766,24 @@ async fn launch_single(
         layout_target,
     ) {
         Ok(settings_override) => settings_override,
-        Err(error) => return account_path_error(account_id, error),
+        Err(error) => {
+            let mut result = account_path_error(account_id, error);
+            if let Some(sync_error) = finalize_bnet_after_failed_launch(
+                config,
+                &context,
+                account_id,
+                preserved_default_mod_args.as_deref(),
+                "临时画质配置失败",
+            )
+            .await
+            {
+                result.error = Some(match result.error {
+                    Some(error) => format!("{error}；{sync_error}"),
+                    None => sync_error,
+                });
+            }
+            return result;
+        }
     };
     let product_code = context.edition.battle_net_launch_product;
     let battle_net_path = match context.battle_net_executable() {
@@ -3030,6 +3112,18 @@ async fn launch_single(
         None => {
             let error = last_launch_error.unwrap_or_else(|| "等待游戏进程启动超时".to_string());
             emit("game", "error", &error);
+            let error = match finalize_bnet_after_failed_launch(
+                config,
+                &context,
+                account_id,
+                preserved_default_mod_args.as_deref(),
+                "游戏进程启动失败",
+            )
+            .await
+            {
+                Some(sync_error) => format!("{error}；{sync_error}"),
+                None => error,
+            };
             return LaunchResult {
                 account_id: account_id.to_string(),
                 success: false,
@@ -3095,8 +3189,13 @@ async fn launch_single(
     let mut change_logged = false;
     let mut key_attempts = 0u32;
     let mut mutex_logged = false;
-    let mut agent_fallback_done = false;
+    // Agent 兜底最多两次：失败后留一次重试，避免战网反复拉起 Agent 时无限清理。
+    const MAX_AGENT_FALLBACK_ATTEMPTS: u32 = 2;
+    const AGENT_FALLBACK_RETRY_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3);
+    let mut agent_fallback_attempts = 0u32;
     let mut agent_fallback_error: Option<String> = None;
+    let mut agent_fallback_succeeded = false;
+    let mut agent_fallback_retry_after: Option<std::time::Instant> = None;
     let failure = loop {
         if is_cancelled(state, cancellation_ticket) {
             mutex_task.abort();
@@ -3109,39 +3208,70 @@ async fn launch_single(
             .await;
         }
 
-        // 兜底：直接关锁连续失败时，才按 agent_mode 终止 Agent 一次。
+        // 兜底：直接关锁连续失败时，按 agent_mode 终止 Agent。
         // 模式 1 = 延时兜底，模式 2 = 立即兜底，模式 3 = 纯关锁不兜底。
-        // 按进程名终止并验证退出，不维护容易失效或被复用的 PID 列表。
-        if !agent_fallback_done && config.agent_mode != 3 && mutex_state.needs_fallback() {
-            agent_fallback_done = true;
-            if config.agent_mode == 1 && config.agent_delay_secs > 0.0 {
+        // 延迟结束后必须重新判断：原生关锁可能在等待期间已成功，不能再杀 Agent。
+        if config.agent_mode != 3
+            && agent_fallback_attempts < MAX_AGENT_FALLBACK_ATTEMPTS
+            && mutex_state.needs_fallback()
+            && agent_fallback_retry_after
+                .map(|deadline| std::time::Instant::now() >= deadline)
+                .unwrap_or(true)
+        {
+            if config.agent_mode == 1
+                && config.agent_delay_secs > 0.0
+                && agent_fallback_attempts == 0
+            {
                 tokio::time::sleep(std::time::Duration::from_secs_f64(config.agent_delay_secs))
                     .await;
+                if is_cancelled(state, cancellation_ticket) {
+                    continue;
+                }
+                if !mutex_state.needs_fallback() {
+                    continue;
+                }
             }
+            agent_fallback_attempts += 1;
+            agent_fallback_retry_after = None;
             emit(
                 "mutex",
                 "running",
-                "直接关锁连续失败，按 agent_mode 兜底终止战网 Agent...",
+                &format!("直接关锁连续失败，第 {agent_fallback_attempts} 次兜底终止战网 Agent..."),
             );
             let agent_result = tokio::task::spawn_blocking(|| {
                 crate::infrastructure::process::kill_processes_by_name(&["Agent.exe"])
             })
             .await;
-            match agent_result {
-                Ok(Ok(())) => emit(
-                    "mutex",
-                    "ok",
-                    "已确认 Agent 进程退出，继续等待直接关锁路线重试...",
-                ),
-                Ok(Err(error)) => {
-                    let message = format!("终止 Agent 失败：{error}；直接关锁路线继续重试");
-                    emit("mutex", "warning", &message);
-                    agent_fallback_error = Some(message);
+            let failure_reason = match agent_result {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(format!("终止 Agent 失败：{error}")),
+                Err(error) => Some(format!("终止 Agent 后台任务失败：{error}")),
+            };
+            match failure_reason {
+                None => {
+                    agent_fallback_succeeded = true;
+                    agent_fallback_error = None;
+                    // 成功后锁定，不再重复清理。
+                    agent_fallback_attempts = MAX_AGENT_FALLBACK_ATTEMPTS;
+                    emit(
+                        "mutex",
+                        "ok",
+                        "已确认 Agent 进程退出，继续等待直接关锁路线重试...",
+                    );
                 }
-                Err(error) => {
-                    let message = format!("终止 Agent 后台任务失败：{error}；直接关锁路线继续重试");
+                Some(reason) => {
+                    let can_retry = agent_fallback_attempts < MAX_AGENT_FALLBACK_ATTEMPTS;
+                    let message = if can_retry {
+                        format!("{reason}；3 秒后重试一次")
+                    } else {
+                        format!("{reason}；已达最大次数，不再重试")
+                    };
                     emit("mutex", "warning", &message);
                     agent_fallback_error = Some(message);
+                    if can_retry {
+                        agent_fallback_retry_after =
+                            Some(std::time::Instant::now() + AGENT_FALLBACK_RETRY_COOLDOWN);
+                    }
                 }
             }
             mutex_state.clear_fallback();
@@ -3177,11 +3307,16 @@ async fn launch_single(
             break None;
         }
         if start.elapsed() >= std::time::Duration::from_secs(60) {
+            let fallback_status = match agent_fallback_error.as_deref() {
+                Some(error) => error,
+                None if agent_fallback_succeeded => "已确认 Agent 退出",
+                None => "未触发",
+            };
             break Some(format!(
                 "等待登录与互斥清除超时：WEB_TOKEN 已变化 {}/2 次；互斥句柄 {}；Agent 兜底 {}；已停止队列",
                 monitor.change_count().unwrap_or_default(),
                 mutex_state.diagnostics(),
-                agent_fallback_error.as_deref().unwrap_or("未触发或未失败")
+                fallback_status
             ));
         }
         let now = std::time::Instant::now();
@@ -3198,6 +3333,18 @@ async fn launch_single(
     mutex_task.abort();
     if let Some(error) = failure {
         emit("done", "error", &error);
+        let error = match finalize_bnet_after_failed_launch(
+            config,
+            &context,
+            account_id,
+            preserved_default_mod_args.as_deref(),
+            "登录或关锁等待失败",
+        )
+        .await
+        {
+            Some(sync_error) => format!("{error}；{sync_error}"),
+            None => error,
+        };
         return LaunchResult {
             account_id: account_id.to_string(),
             success: false,
