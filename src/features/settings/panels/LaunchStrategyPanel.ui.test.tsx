@@ -36,7 +36,7 @@ describe("Battle.net retention after multi-account launch", () => {
     await user.click(delay);
     await user.keyboard("{ArrowRight}");
     expect((screen.getByRole("radio", { name: "立即兜底" }) as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByRole("radiogroup", { name: "Agent 兜底策略" })).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Agent 处理策略" })).toBeTruthy();
   });
 
   it("offers initialized Battle.net accounts in card order and defaults to off", () => {

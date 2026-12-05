@@ -451,6 +451,24 @@ fn spawn_battle_net_launch_command(
     command.spawn()
 }
 
+/// 判断是否可以发出第一发战网启动指令（OSI）。
+///
+/// 仅仅“首个 Agent PID 终止成功”不够：本轮扫描里仍能看到 Agent，说明战网
+/// 还挂着旧会话，此时发 OSI 会被直接忽略。因此要求当前扫描中没有 Agent。
+/// 有界超时保留原有“不无限卡住”的保证，由调用方负责记录超时警告。
+fn agent_ready_for_osi(
+    agent_mode: u8,
+    agent_ever_seen: bool,
+    current_agent_count: usize,
+    elapsed_since_first_seen: Option<std::time::Duration>,
+    readiness_timeout: std::time::Duration,
+) -> bool {
+    agent_mode == 3
+        || !agent_ever_seen
+        || current_agent_count == 0
+        || elapsed_since_first_seen.is_some_and(|elapsed| elapsed >= readiness_timeout)
+}
+
 fn launch_login_is_ready(login_signal_ready: bool, mutex_closed: bool) -> bool {
     login_signal_ready && mutex_closed
 }
@@ -1214,7 +1232,8 @@ fn kill_battle_net_for_context(context: &LaunchContext, flush_before_kill: bool)
 
 /// 失败/取消收尾：关闭本次安装对应的 Battle.net，确认退出后回写认证快照。
 ///
-/// 回放条件只看本次安装路径下的战网进程，不按“进程数是否达到登录阈值”判断。
+/// 关闭条件只匹配本次安装路径下的战网进程；即使该进程在失败收尾前已自行退出，
+/// 只要本轮确认启动过它，也会继续验证并尝试回写认证快照。
 /// `sync_back_to_account_inner` 自身会校验快照非空、版本与来源，验证失败时丢弃
 /// 暂存目录并保留账号旧快照，因此这里不会把空注册表或半登录状态写进账号库。
 async fn finalize_bnet_after_failed_launch(
@@ -1223,6 +1242,7 @@ async fn finalize_bnet_after_failed_launch(
     account_id: &str,
     preserved_default_mod_args: Option<&str>,
     phase: &str,
+    bnet_was_seen: bool,
 ) -> Option<String> {
     let bnet_count = context
         .battle_net_executable()
@@ -1231,27 +1251,38 @@ async fn finalize_bnet_after_failed_launch(
             crate::infrastructure::system::count_bnet_processes_for_path(&path.to_string_lossy())
         })
         .unwrap_or(0);
-    if bnet_count == 0 {
+    if bnet_count == 0 && !bnet_was_seen {
         crate::logger::log_msg(
             "INFO",
             "Launch",
             &format!(
-                "[Account {}] {phase}：未检测到本次战网进程，跳过认证回写",
+                "[Account {}] {phase}：本轮未观察到本次战网进程，跳过认证回写",
                 account_id
             ),
         );
         return None;
     }
 
-    crate::logger::log_msg(
-        "INFO",
-        "Launch",
-        &format!(
-            "[Account {}] {phase}：检测到本次战网 ({}进程)，关闭后尝试回写认证状态...",
-            account_id, bnet_count
-        ),
-    );
-    kill_battle_net_for_context(context, true);
+    if bnet_count > 0 {
+        crate::logger::log_msg(
+            "INFO",
+            "Launch",
+            &format!(
+                "[Account {}] {phase}：检测到本次战网 ({}进程)，关闭后尝试回写认证状态...",
+                account_id, bnet_count
+            ),
+        );
+        kill_battle_net_for_context(context, true);
+    } else {
+        crate::logger::log_msg(
+            "INFO",
+            "Launch",
+            &format!(
+                "[Account {}] {phase}：本轮曾观察到的战网进程已提前退出，直接验证并回写认证状态...",
+                account_id
+            ),
+        );
+    }
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -1337,12 +1368,42 @@ async fn finalize_bnet_after_failed_launch(
     }
 }
 
+/// 失败路径统一收尾：关闭本次安装的战网、尝试回写认证快照，并把回写失败
+/// 追加进 `LaunchResult.error`，避免用户把“快照没同步”当成普通启动失败。
+async fn attach_failed_launch_sync_note(
+    mut result: LaunchResult,
+    config: &GlobalConfig,
+    context: &LaunchContext,
+    account_id: &str,
+    preserved_default_mod_args: Option<&str>,
+    phase: &str,
+    bnet_was_seen: bool,
+) -> LaunchResult {
+    if let Some(sync_error) = finalize_bnet_after_failed_launch(
+        config,
+        context,
+        account_id,
+        preserved_default_mod_args,
+        phase,
+        bnet_was_seen,
+    )
+    .await
+    {
+        result.error = Some(match result.error.take() {
+            Some(error) if !error.trim().is_empty() => format!("{error}；{sync_error}"),
+            _ => sync_error,
+        });
+    }
+    result
+}
+
 /// 取消清理统一走失败收尾：关闭本次安装的战网并尝试回写认证状态。
 async fn cancel_with_cleanup(
     config: &GlobalConfig,
     context: &LaunchContext,
     account_id: &str,
     preserved_default_mod_args: Option<&str>,
+    bnet_was_seen: bool,
 ) -> LaunchResult {
     let sync_error = finalize_bnet_after_failed_launch(
         config,
@@ -1350,6 +1411,7 @@ async fn cancel_with_cleanup(
         account_id,
         preserved_default_mod_args,
         "用户取消",
+        bnet_was_seen,
     )
     .await;
     let mut error = "启动已被用户取消".to_string();
@@ -1889,6 +1951,7 @@ async fn prepare_bnet_environment(
                     &context,
                     account_id,
                     preserved_default_mod_args,
+                    true,
                 )
                 .await);
             }
@@ -1918,7 +1981,21 @@ async fn prepare_bnet_environment(
             // 登录成功，立即回写 token 快照作为检查点
             // 后续无论游戏崩溃、用户取消、还是进程被杀，至少保留一份刚登录时的有效 token
             emit("checkpoint", "running", "登录成功，保存认证检查点...");
-            let account_dir = checked_account_dir(config, account_id)?;
+            let account_dir = match checked_account_dir(config, account_id) {
+                Ok(dir) => dir,
+                Err(result) => {
+                    return Err(attach_failed_launch_sync_note(
+                        result,
+                        config,
+                        &context,
+                        account_id,
+                        preserved_default_mod_args,
+                        "认证检查点账号目录无效",
+                        true,
+                    )
+                    .await)
+                }
+            };
             let config_clone = config.clone();
             let account_dir_clone = account_dir.clone();
             let sync_res = tokio::task::spawn_blocking(move || {
@@ -1945,9 +2022,14 @@ async fn prepare_bnet_environment(
 
     if is_cancelled(state, cancellation_ticket) {
         emit("done", "error", "已取消，正在保存状态...");
-        return Err(
-            cancel_with_cleanup(config, &context, account_id, preserved_default_mod_args).await,
-        );
+        return Err(cancel_with_cleanup(
+            config,
+            &context,
+            account_id,
+            preserved_default_mod_args,
+            true,
+        )
+        .await);
     }
 
     Ok(context)
@@ -2742,22 +2824,17 @@ async fn launch_single(
     .await
     {
         Ok(context) => context,
-        Err(mut result) => {
-            if let Some(sync_error) = finalize_bnet_after_failed_launch(
+        Err(result) => {
+            return attach_failed_launch_sync_note(
+                result,
                 config,
                 &preflight_context,
                 account_id,
                 preserved_default_mod_args.as_deref(),
                 "战网环境准备失败",
+                false,
             )
             .await
-            {
-                result.error = Some(match result.error {
-                    Some(error) => format!("{error}；{sync_error}"),
-                    None => sync_error,
-                });
-            }
-            return result;
         }
     };
     let _settings_override = match apply_temporary_graphics_override(
@@ -2767,28 +2844,33 @@ async fn launch_single(
     ) {
         Ok(settings_override) => settings_override,
         Err(error) => {
-            let mut result = account_path_error(account_id, error);
-            if let Some(sync_error) = finalize_bnet_after_failed_launch(
+            return attach_failed_launch_sync_note(
+                account_path_error(account_id, error),
                 config,
                 &context,
                 account_id,
                 preserved_default_mod_args.as_deref(),
                 "临时画质配置失败",
+                true,
             )
             .await
-            {
-                result.error = Some(match result.error {
-                    Some(error) => format!("{error}；{sync_error}"),
-                    None => sync_error,
-                });
-            }
-            return result;
         }
     };
     let product_code = context.edition.battle_net_launch_product;
     let battle_net_path = match context.battle_net_executable() {
         Ok(path) => path.to_string_lossy().to_string(),
-        Err(error) => return account_path_error(account_id, error),
+        Err(error) => {
+            return attach_failed_launch_sync_note(
+                account_path_error(account_id, error),
+                config,
+                &context,
+                account_id,
+                preserved_default_mod_args.as_deref(),
+                "读取战网可执行文件路径失败",
+                true,
+            )
+            .await
+        }
     };
     let expected_game_path = context.installation.game_executable.clone();
 
@@ -2807,6 +2889,9 @@ async fn launch_single(
     let mut agent_locked_at: Option<std::time::Instant> = None;
     let mut first_agent_killed = false;
     let mut agent_ever_seen = false;
+    let mut agent_first_seen_at: Option<std::time::Instant> = None;
+    let mut agent_timeout_logged = false;
+    let mut agent_wait_logged = false;
     let mut killed_agent_pids: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
     let mut last_launch_sent: Option<std::time::Instant> = None;
@@ -2826,6 +2911,7 @@ async fn launch_single(
                 &context,
                 account_id,
                 preserved_default_mod_args.as_deref(),
+                true,
             )
             .await;
         }
@@ -2903,6 +2989,7 @@ async fn launch_single(
         if config.agent_mode != 3 {
             if !status.agent_pids.is_empty() {
                 agent_ever_seen = true;
+                agent_first_seen_at.get_or_insert_with(std::time::Instant::now);
             }
 
             if !first_agent_killed {
@@ -3023,13 +3110,39 @@ async fn launch_single(
         //    上线初期曾短暂改为 >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD（7），
         //    但上游在“发 OSI 前杀 Agent”完整存在的前提下长期用 6 稳定运行，
         //    早发失败的真正原因是那段 Agent 逻辑缺失，现已恢复。
-        // 首轮 OSI 必须等 Agent 终止完成：否则残留会话会让战网直接进入
-        // “正在进行游戏”并忽略后续所有指令。最多等 10 秒，避免 Agent
-        // 始终杀不掉时把整个启动流程拖到超时。
-        let agent_ready = config.agent_mode == 3
-            || !agent_ever_seen
-            || first_agent_killed
-            || wait_start.elapsed() >= std::time::Duration::from_secs(10);
+        // 首轮 OSI 必须等当前扫描中的 Agent 全部退出，避免残留会话让战网
+        // 进入“正在进行游戏”并忽略后续指令。超时从首次观察到 Agent 起算，
+        // 模式1额外覆盖用户设置的延迟；超时仍放行以避免无限等待，并记录警告。
+        let agent_elapsed = agent_first_seen_at.map(|seen| seen.elapsed());
+        // 模式 1 的延迟是用户显式设置的：确认窗口必须叠加在延迟之后，
+        // 不能用固定 10 秒把用户设置的 30 秒延迟提前放行。
+        // 确认窗口本身只需覆盖“终止已成 → 下一轮扫描为空”的间隔，
+        // kill_agent_pids 内部已等待最多 1 秒验证退出，6 秒足够。
+        const AGENT_EXIT_CONFIRM_GRACE: std::time::Duration = std::time::Duration::from_secs(6);
+        let agent_readiness_timeout = if config.agent_mode == 1 {
+            std::time::Duration::from_secs_f64(config.agent_delay_secs.clamp(0.0, 30.0))
+                + AGENT_EXIT_CONFIRM_GRACE
+        } else {
+            AGENT_EXIT_CONFIRM_GRACE
+        };
+        let agent_ready = agent_ready_for_osi(
+            config.agent_mode,
+            agent_ever_seen,
+            status.agent_pids.len(),
+            agent_elapsed,
+            agent_readiness_timeout,
+        );
+        if !status.agent_pids.is_empty()
+            && agent_elapsed.is_some_and(|elapsed| elapsed >= agent_readiness_timeout)
+            && !agent_timeout_logged
+        {
+            agent_timeout_logged = true;
+            emit(
+                "game",
+                "warning",
+                "等待 Agent 退出已达上限，当前仍检测到 Agent；为避免启动流程无限等待，将继续发送战网启动指令。",
+            );
+        }
         if status.bnet_count > 5 && agent_ready {
             let should_send = match last_launch_sent {
                 None => true,
@@ -3038,21 +3151,32 @@ async fn launch_single(
 
             if should_send {
                 if token_change_monitor.is_none() {
-                    token_change_monitor = Some(
-                        match WebTokenChangeMonitor::capture(
-                            &context.token_registry_path(),
-                            account_id,
-                            2,
-                        ) {
-                            Ok(monitor) => monitor,
-                            Err(error) => return account_path_error(account_id, error),
-                        },
-                    );
-                    emit(
-                        "connect",
-                        "running",
-                        "已在战网启动游戏前建立 WEB_TOKEN 基线",
-                    );
+                    match WebTokenChangeMonitor::capture(
+                        &context.token_registry_path(),
+                        account_id,
+                        2,
+                    ) {
+                        Ok(monitor) => {
+                            token_change_monitor = Some(monitor);
+                            emit(
+                                "connect",
+                                "running",
+                                "已在战网启动游戏前建立 WEB_TOKEN 基线",
+                            );
+                        }
+                        Err(error) => {
+                            return attach_failed_launch_sync_note(
+                                account_path_error(account_id, error),
+                                config,
+                                &context,
+                                account_id,
+                                preserved_default_mod_args.as_deref(),
+                                "建立 WEB_TOKEN 基线失败",
+                                true,
+                            )
+                            .await;
+                        }
+                    }
                 }
                 let battle_net_path = battle_net_path.clone();
                 emit(
@@ -3091,11 +3215,14 @@ async fn launch_single(
             }
         } else if last_launch_sent.is_none() {
             if status.bnet_count > 5 {
-                emit(
-                    "game",
-                    "running",
-                    "战网进程已就绪，等待 Agent 终止后发送启动指令...",
-                );
+                if !agent_wait_logged {
+                    agent_wait_logged = true;
+                    emit(
+                        "game",
+                        "running",
+                        "战网进程已就绪，等待 Agent 终止后发送启动指令...",
+                    );
+                }
             } else {
                 emit(
                     "game",
@@ -3272,6 +3399,7 @@ async fn launch_single(
                 account_id,
                 preserved_default_mod_args.as_deref(),
                 "游戏进程启动失败",
+                true,
             )
             .await
             {
@@ -3295,6 +3423,7 @@ async fn launch_single(
             &context,
             account_id,
             preserved_default_mod_args.as_deref(),
+            true,
         )
         .await;
     }
@@ -3331,10 +3460,19 @@ async fn launch_single(
     emit("mutex", "running", "后台清除互斥句柄中（必须成功）...");
     let Some(monitor) = token_change_monitor.as_ref() else {
         mutex_task.abort();
-        return account_path_error(
+        return attach_failed_launch_sync_note(
+            account_path_error(
+                account_id,
+                AppError::RegistryError("未建立启动前 WEB_TOKEN 基线，已停止队列".into()),
+            ),
+            config,
+            &context,
             account_id,
-            AppError::RegistryError("未建立启动前 WEB_TOKEN 基线，已停止队列".into()),
-        );
+            preserved_default_mod_args.as_deref(),
+            "WEB_TOKEN 基线缺失",
+            true,
+        )
+        .await;
     };
     let start = std::time::Instant::now();
     let key_start = d2r_started_at + std::time::Duration::from_secs(2);
@@ -3358,6 +3496,7 @@ async fn launch_single(
                 &context,
                 account_id,
                 preserved_default_mod_args.as_deref(),
+                true,
             )
             .await;
         }
@@ -3493,6 +3632,7 @@ async fn launch_single(
             account_id,
             preserved_default_mod_args.as_deref(),
             "登录或关锁等待失败",
+            true,
         )
         .await
         {
@@ -4178,7 +4318,7 @@ fn decode_reg_file(raw: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_temporary_graphics_override_at_path, battle_net_account_to_keep,
+        agent_ready_for_osi, apply_temporary_graphics_override_at_path, battle_net_account_to_keep,
         battle_net_launch_argument, launch_login_is_ready, parse_windows_command_line,
         persist_window_position, preflight_accounts, replace_bnet_roaming_snapshot,
         unique_account_window_executable, validate_legacy_reg_sections, LaunchGraphicsOverride,
@@ -4187,6 +4327,69 @@ mod tests {
     use crate::domain::config::GlobalConfig;
     use crate::launch_context::ContextPurpose;
     use crate::state::{AccountLifecycleLease, AppState};
+
+    #[test]
+    fn agent_osi_readiness_waits_for_current_agents_and_uses_first_seen_timeout() {
+        use std::time::Duration;
+        let standard_timeout = Duration::from_secs(6);
+        // 仍能看到 Agent：即使首个 PID 已终止也不放行。
+        assert!(!agent_ready_for_osi(
+            1,
+            true,
+            1,
+            Some(Duration::from_secs(2)),
+            standard_timeout
+        ));
+        // 当前扫描无 Agent：放行。
+        assert!(agent_ready_for_osi(
+            1,
+            true,
+            0,
+            Some(Duration::from_secs(2)),
+            standard_timeout
+        ));
+        // 一直有 Agent：到达确认窗口后放行，避免无限等待。
+        assert!(!agent_ready_for_osi(
+            1,
+            true,
+            1,
+            Some(Duration::from_secs(5)),
+            standard_timeout
+        ));
+        assert!(agent_ready_for_osi(
+            1,
+            true,
+            1,
+            Some(standard_timeout),
+            standard_timeout
+        ));
+        // 模式1的超时必须叠加用户延迟（延迟 30s + 6s 确认窗口）。
+        let delayed_timeout = Duration::from_secs(36);
+        assert!(!agent_ready_for_osi(
+            1,
+            true,
+            1,
+            Some(Duration::from_secs(35)),
+            delayed_timeout
+        ));
+        assert!(agent_ready_for_osi(
+            1,
+            true,
+            1,
+            Some(delayed_timeout),
+            delayed_timeout
+        ));
+        // 从未观察到 Agent：直接放行。
+        assert!(agent_ready_for_osi(1, false, 0, None, standard_timeout));
+        // 模式3（不主动终止 Agent）：不受该 gate 限制。
+        assert!(agent_ready_for_osi(
+            3,
+            true,
+            2,
+            Some(Duration::ZERO),
+            standard_timeout
+        ));
+    }
 
     #[test]
     fn battle_net_game_uses_new_pid_and_actual_path_even_when_directory_differs() {

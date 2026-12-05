@@ -278,14 +278,14 @@ pub struct GlobalConfig {
     /// Missing on older installations that stored their selection in the WebView.
     #[serde(default)]
     pub account_roster_view: Option<AccountRosterView>,
-    /// 关锁失败后的 Agent 兜底策略: 1=延时兜底, 2=立即兜底, 3=纯关锁不兜底。
-    /// 主路线是直接关闭 D2R 的单实例锁句柄，Agent 仅在关锁连续失败时介入。
+    /// Agent 处理策略: 1=延时终止, 2=按旧进程数阈值终止, 3=不主动终止。
+    /// 适用于发出 Battle.net 游戏启动指令前的会话清理，以及关锁连续失败后的兜底。
     #[serde(default = "default_agent_mode")]
     pub agent_mode: u8,
-    /// 模式1: 关锁失败后延迟多少秒兜底杀 Agent (秒), 0-30, 默认 1.0
+    /// 模式1: 首次终止 Agent 前等待秒数 (秒), 0-30, 默认 1.0；也用于关锁失败后的延迟兜底。
     #[serde(default = "default_agent_delay_secs")]
     pub agent_delay_secs: f64,
-    /// 兼容旧配置: 进程数阈值字段不再参与判定，保留以免破坏配置契约。
+    /// 兼容旧配置字段：模式2在发出游戏启动指令前，战网进程数达到此阈值时终止 Agent。
     #[serde(default = "default_agent_threshold")]
     pub agent_threshold: u32,
     /// 可复用的账号启动组合。账号启动顺序由账号卡片当前排序决定。
