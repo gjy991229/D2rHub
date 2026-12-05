@@ -2881,8 +2881,11 @@ async fn launch_single(
             break;
         }
 
-        // 2. 判断 Battle.net.exe 数量是否大于 5，只有大于 5 才发送游戏启动指令
-        if status.bnet_count > 5 {
+        // 2. 登录就绪检查点使用 BNET_LOGIN_PROCESS_COUNT_THRESHOLD（当前为 7），
+        //    发送 OSI 必须沿用同一阈值。此前硬编码 > 5（即进程数 6 就发），
+        //    会在战网尚未完成登录、按钮仍为灰色时早发指令，导致战网卡在
+        //    “正在进行游戏”假状态并忽略后续所有 OSI。
+        if status.bnet_count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD {
             let should_send = match last_launch_sent {
                 None => true,
                 Some(last) => last.elapsed() >= std::time::Duration::from_secs(5),
@@ -2911,8 +2914,8 @@ async fn launch_single(
                     "game",
                     "running",
                     &format!(
-                        "战网进程数达到 {} (>5)，正在发送游戏启动指令 ({})...",
-                        status.bnet_count, product_code
+                        "战网进程数达到 {} (>={})，正在发送游戏启动指令 ({})...",
+                        status.bnet_count, BNET_LOGIN_PROCESS_COUNT_THRESHOLD, product_code
                     ),
                 );
                 let launch_result = tokio::task::spawn_blocking(move || {
