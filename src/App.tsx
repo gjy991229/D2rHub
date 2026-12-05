@@ -787,6 +787,7 @@ function App() {
               logs={logs}
               onClear={clearLogs}
               revealRevision={logRevealRevision}
+              collapseRevision={miniMode.restoreRevision}
             />
           )}
         </Dashboard>

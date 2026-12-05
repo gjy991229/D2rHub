@@ -9,10 +9,11 @@ interface Props {
   logs: LaunchLog[];
   onClear: () => void;
   revealRevision?: number;
+  collapseRevision?: number;
   language?: string;
 }
 
-export function LaunchProgressView({ accounts, logs, onClear, revealRevision = 0, language }: Props) {
+export function LaunchProgressView({ accounts, logs, onClear, revealRevision = 0, collapseRevision = 0, language }: Props) {
   const english = language === "en-US";
   // Collapsed by default. A launch failure increments revealRevision to open it.
   const [expanded, setExpanded] = useState(false);
@@ -21,6 +22,10 @@ export function LaunchProgressView({ accounts, logs, onClear, revealRevision = 0
   useEffect(() => {
     if (revealRevision > 0) setExpanded(true);
   }, [revealRevision]);
+
+  useEffect(() => {
+    if (collapseRevision > 0) setExpanded(false);
+  }, [collapseRevision]);
 
   if (logs.length === 0) return null;
 

@@ -40,3 +40,31 @@ it("stays collapsed as logs arrive and opens only on an explicit reveal", () => 
   rerender(<LaunchProgressView accounts={[]} onClear={vi.fn()} logs={[first]} revealRevision={2} />);
   expect(disclosure.getAttribute("aria-expanded")).toBe("true");
 });
+
+
+it("collapses the activity log when returning from mini mode", () => {
+  const logs = [{
+    timestamp: "2026-12-05T10:00:00.000Z",
+    account_id: "account-1",
+    step: "game",
+    status: "ok",
+    message: "游戏进程已启动",
+  }];
+  const accounts = [{
+    id: "account-1", display_name: "测试账号", mod_args: "", created_at: "",
+    last_launched_at: null, last_reset_at: null, initialized: true, order: 0, is_running: false,
+  }];
+  const { rerender } = render(
+    <LaunchProgressView accounts={accounts} logs={logs} onClear={vi.fn()} collapseRevision={0} />,
+  );
+  const toggle = screen.getByRole("button", { name: /运行日志/ });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+  rerender(
+    <LaunchProgressView accounts={accounts} logs={logs} onClear={vi.fn()} collapseRevision={1} />,
+  );
+  expect(screen.getByRole("button", { name: /运行日志/ }).getAttribute("aria-expanded")).toBe("false");
+});

@@ -1,4 +1,4 @@
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { version } from "../../package.json";
 import { useMiniMode } from "./useMiniMode";
@@ -44,4 +44,20 @@ it("restores a user-resized window on subsequent launches of the same version", 
   const { result } = renderHook(() => useMiniMode(true, false));
   await waitFor(() => expect(result.current.busy).toBe(false));
   expect(mocks.setSize).toHaveBeenCalledWith(expect.objectContaining({ width: 800, height: 600 }));
+});
+
+
+it("increments the restore revision only when returning from mini to full mode", async () => {
+  localStorage.setItem(prefix + "version", version);
+  const { result } = renderHook(() => useMiniMode(true, false));
+  await waitFor(() => expect(result.current.busy).toBe(false));
+  expect(result.current.restoreRevision).toBe(0);
+
+  await act(async () => { await result.current.switchMode(true); });
+  expect(result.current.mini).toBe(true);
+  expect(result.current.restoreRevision).toBe(0);
+
+  await act(async () => { await result.current.switchMode(false); });
+  expect(result.current.mini).toBe(false);
+  expect(result.current.restoreRevision).toBe(1);
 });

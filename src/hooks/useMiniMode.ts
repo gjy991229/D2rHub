@@ -61,6 +61,7 @@ async function place(bounds: Bounds, mini: boolean) {
 export function useMiniMode(ready: boolean, forceFull: boolean) {
   const [mini, setMini] = useState(false);
   const [busy, setBusy] = useState(true);
+  const [restoreRevision, setRestoreRevision] = useState(0);
   const [pinned, setPinned] = useState(() => read("pinned") === "true");
   const current = useRef(false);
   const changing = useRef(true);
@@ -169,6 +170,7 @@ export function useMiniMode(ready: boolean, forceFull: boolean) {
       await getCurrentWindow().setAlwaysOnTop(next && pinned);
       current.current = next;
       setMini(next);
+      if (previous && !next) setRestoreRevision(revision => revision + 1);
       write("mode", next ? "mini" : "full");
       return true;
     } catch (error) {
@@ -202,5 +204,5 @@ export function useMiniMode(ready: boolean, forceFull: boolean) {
     } catch (error) { showToast("error", `设置置顶失败：${error}`); }
     finally { changing.current = false; setBusy(false); }
   };
-  return { mini, busy, pinned, switchMode, togglePin };
+  return { mini, busy, pinned, restoreRevision, switchMode, togglePin };
 }
