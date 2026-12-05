@@ -2800,6 +2800,15 @@ async fn launch_single(
     // ── Step 5 & 6: 发送游戏启动指令并等待新 D2R 进程 ──
     emit("game", "running", "正在启动游戏进程...");
 
+    // 发 OSI 前按 PID 打断战网会话（恢复上游 Step 2/3）：
+    // 锁定首个 Agent，按 agent_mode 触发首次终止，之后追杀新生 Agent。
+    // 模式 3 完全跳过。该阶段发生在 D2R 进程启动前，与关锁失败兜底互不重叠。
+    let mut locked_agent_pid: Option<u32> = None;
+    let mut agent_locked_at: Option<std::time::Instant> = None;
+    let mut first_agent_killed = false;
+    let mut agent_ever_seen = false;
+    let mut killed_agent_pids: std::collections::HashSet<u32> = std::collections::HashSet::new();
+
     let mut last_launch_sent: Option<std::time::Instant> = None;
     let mut last_launch_error: Option<String> = None;
     let mut d2r_pid_opt: Option<u32> = None;
@@ -2822,6 +2831,7 @@ async fn launch_single(
         }
 
         struct SysStatus {
+            agent_pids: Vec<u32>,
             bnet_count: usize,
             d2r_games: Vec<(u32, Option<PathBuf>)>,
         }
@@ -2830,12 +2840,15 @@ async fn launch_single(
         let (status, sys_ret) = tokio::task::spawn_blocking(move || {
             sys.refresh_processes(sysinfo::ProcessesToUpdate::All);
 
+            let mut agent_pids = Vec::new();
             let mut bnet_count = 0;
             let mut d2r_games = Vec::new();
 
             for (pid, proc) in sys.processes() {
                 let name = proc.name().to_string_lossy();
-                if name.eq_ignore_ascii_case("Battle.net.exe") {
+                if name.eq_ignore_ascii_case("Agent.exe") {
+                    agent_pids.push(pid.as_u32());
+                } else if name.eq_ignore_ascii_case("Battle.net.exe") {
                     if proc.exe().is_some_and(|actual| {
                         crate::infrastructure::system::executable_paths_match(
                             actual,
@@ -2851,6 +2864,7 @@ async fn launch_single(
 
             (
                 SysStatus {
+                    agent_pids,
                     bnet_count,
                     d2r_games,
                 },
@@ -2860,6 +2874,7 @@ async fn launch_single(
         .await
         .unwrap_or((
             SysStatus {
+                agent_pids: Vec::new(),
                 bnet_count: 0,
                 d2r_games: Vec::new(),
             },
@@ -2881,11 +2896,141 @@ async fn launch_single(
             break;
         }
 
-        // 2. 登录就绪检查点使用 BNET_LOGIN_PROCESS_COUNT_THRESHOLD（当前为 7），
+        // 2. 发 OSI 前打断战网会话：按 PID 终止 Agent，避免多开时残留
+        //    “游戏进行中”状态导致战网忽略启动指令。模式 3 完全跳过。
+        //    上游 674aff5 原有此逻辑；9699aa1 把它挪到关锁失败后，
+        //    导致 D2R 尚未启动时无兜底，这里恢复原位置。
+        if config.agent_mode != 3 {
+            if !status.agent_pids.is_empty() {
+                agent_ever_seen = true;
+            }
+
+            if !first_agent_killed {
+                // 锁定的 PID 消失则重新锁定当前列表里的第一个。
+                if let Some(pid) = locked_agent_pid {
+                    if !status.agent_pids.contains(&pid) {
+                        locked_agent_pid = None;
+                        agent_locked_at = None;
+                    }
+                }
+                if locked_agent_pid.is_none() {
+                    if let Some(&first_pid) = status.agent_pids.first() {
+                        locked_agent_pid = Some(first_pid);
+                        agent_locked_at = Some(std::time::Instant::now());
+                        emit(
+                            "game",
+                            "running",
+                            &format!("已锁定战网 Agent 进程 (PID: {first_pid})"),
+                        );
+                    }
+                }
+
+                // 模式 2：进程数达到阈值即杀；模式 1（默认）：锁定后延时。
+                let should_kill = match config.agent_mode {
+                    2 => status.bnet_count >= config.agent_threshold as usize,
+                    _ => agent_locked_at
+                        .map(|locked| locked.elapsed().as_secs_f64() >= config.agent_delay_secs)
+                        .unwrap_or(false),
+                };
+                if should_kill {
+                    if let Some(agent_pid) = locked_agent_pid {
+                        let pids = vec![agent_pid];
+                        let result = tokio::task::spawn_blocking(move || {
+                            crate::infrastructure::process::kill_agent_pids(&pids)
+                        })
+                        .await;
+                        match result {
+                            Ok(Ok(())) => {
+                                first_agent_killed = true;
+                                locked_agent_pid = None;
+                                killed_agent_pids.insert(agent_pid);
+                                emit(
+                                    "game",
+                                    "running",
+                                    &format!(
+                                        "已终止战网 Agent，准备发送启动指令 (PID: {agent_pid})"
+                                    ),
+                                );
+                            }
+                            Ok(Err(error)) => {
+                                emit(
+                                    "game",
+                                    "warning",
+                                    &format!("终止 Agent (PID: {agent_pid}) 失败: {error}；将重试"),
+                                );
+                                locked_agent_pid = None;
+                                agent_locked_at = None;
+                            }
+                            Err(error) => {
+                                emit(
+                                    "game",
+                                    "warning",
+                                    &format!("终止 Agent 后台任务异常: {error}；将重试"),
+                                );
+                                locked_agent_pid = None;
+                                agent_locked_at = None;
+                            }
+                        }
+                    }
+                }
+            } else {
+                // 首次终止成功后，战网会立即拉起新 Agent。每轮按 PID 追杀，
+                // 用 HashSet 去重日志：成功才插入，失败留待下一轮重试。
+                let fresh_pids: Vec<u32> = status
+                    .agent_pids
+                    .iter()
+                    .copied()
+                    .filter(|pid| !killed_agent_pids.contains(pid))
+                    .collect();
+                if !fresh_pids.is_empty() {
+                    let result = tokio::task::spawn_blocking({
+                        let pids = fresh_pids.clone();
+                        move || crate::infrastructure::process::kill_agent_pids(&pids)
+                    })
+                    .await;
+                    match result {
+                        Ok(Ok(())) => {
+                            for pid in fresh_pids {
+                                if killed_agent_pids.insert(pid) {
+                                    emit(
+                                        "game",
+                                        "running",
+                                        &format!("检测到新生 Agent 进程，已终止 (PID: {pid})"),
+                                    );
+                                }
+                            }
+                        }
+                        Ok(Err(error)) => {
+                            emit(
+                                "game",
+                                "warning",
+                                &format!("追杀新生 Agent 失败: {error}；将重试"),
+                            );
+                        }
+                        Err(error) => {
+                            emit(
+                                "game",
+                                "warning",
+                                &format!("追杀新生 Agent 后台任务异常: {error}；将重试"),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. 登录就绪检查点使用 BNET_LOGIN_PROCESS_COUNT_THRESHOLD（当前为 7），
         //    发送 OSI 必须沿用同一阈值。此前硬编码 > 5（即进程数 6 就发），
         //    会在战网尚未完成登录、按钮仍为灰色时早发指令，导致战网卡在
         //    “正在进行游戏”假状态并忽略后续所有 OSI。
-        if status.bnet_count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD {
+        // 首轮 OSI 必须等 Agent 终止完成：否则残留会话会让战网直接进入
+        // “正在进行游戏”并忽略后续所有指令。最多等 10 秒，避免 Agent
+        // 始终杀不掉时把整个启动流程拖到超时。
+        let agent_ready = config.agent_mode == 3
+            || !agent_ever_seen
+            || first_agent_killed
+            || wait_start.elapsed() >= std::time::Duration::from_secs(10);
+        if status.bnet_count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD && agent_ready {
             let should_send = match last_launch_sent {
                 None => true,
                 Some(last) => last.elapsed() >= std::time::Duration::from_secs(5),
@@ -2944,8 +3089,14 @@ async fn launch_single(
                 }
                 last_launch_sent = Some(std::time::Instant::now());
             }
-        } else {
-            if last_launch_sent.is_none() {
+        } else if last_launch_sent.is_none() {
+            if status.bnet_count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD {
+                emit(
+                    "game",
+                    "running",
+                    "战网进程已就绪，等待 Agent 终止后发送启动指令...",
+                );
+            } else {
                 emit(
                     "game",
                     "running",

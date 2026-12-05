@@ -118,3 +118,120 @@ pub(crate) fn kill_processes_by_name(names: &[&str]) -> Result<(), crate::error:
         }
     }
 }
+
+/// 按 PID 精确终止 Agent，终止前复核身份、终止后验证退出。
+///
+/// 用于发 OSI 前打断战网残留的“游戏进行中”会话：只结束本轮确认为
+/// `Agent.exe` 的 PID，避免 PID 被复用后误杀无关进程。任何一步失败都
+/// 返回 `Err`，调用方不得无条件报告“已终止”。
+pub(crate) fn kill_agent_pids(pids: &[u32]) -> Result<(), crate::error::AppError> {
+    use sysinfo::ProcessesToUpdate;
+
+    if pids.is_empty() {
+        return Ok(());
+    }
+
+    // 终止前复核：PID 可能已被系统复用给其他进程。
+    let mut system = shared_system()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    system.refresh_processes(ProcessesToUpdate::All);
+    let confirmed: Vec<u32> = pids
+        .iter()
+        .copied()
+        .filter(|pid| {
+            system
+                .process(sysinfo::Pid::from_u32(*pid))
+                .is_some_and(|process| {
+                    process
+                        .name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case("Agent.exe")
+                })
+        })
+        .collect();
+    drop(system);
+
+    let mut errors: Vec<String> = Vec::new();
+    for pid in pids {
+        if !confirmed.contains(pid) {
+            errors.push(format!("PID {pid} 已不是 Agent.exe，跳过终止"));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    for pid in &confirmed {
+        match silent_cmd("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output()
+        {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => errors.push(format!(
+                "taskkill PID {pid} 失败: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+            Err(error) => errors.push(format!("taskkill PID {pid} 异常: {error}")),
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    for pid in &confirmed {
+        let mut system = shared_system()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(process) = system.process(sysinfo::Pid::from_u32(*pid)) {
+            if !process.kill() {
+                errors.push(format!("终止 PID {pid} 失败"));
+            }
+        }
+    }
+
+    // 验证退出：最多 1 秒，只认 PID 已消失或不再是 Agent.exe。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let mut system = shared_system()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        system.refresh_processes(ProcessesToUpdate::All);
+        let remaining: Vec<u32> = confirmed
+            .iter()
+            .copied()
+            .filter(|pid| {
+                system
+                    .process(sysinfo::Pid::from_u32(*pid))
+                    .is_some_and(|process| {
+                        process
+                            .name()
+                            .to_string_lossy()
+                            .eq_ignore_ascii_case("Agent.exe")
+                    })
+            })
+            .collect();
+        drop(system);
+
+        if remaining.is_empty() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            errors.push(format!(
+                "终止后 Agent 仍未退出: {}",
+                remaining
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(crate::error::AppError::Unknown(format!(
+            "终止 Agent 失败: {}",
+            errors.join("；")
+        )))
+    }
+}
