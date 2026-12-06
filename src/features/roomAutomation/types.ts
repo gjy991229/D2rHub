@@ -30,7 +30,7 @@ export interface RoomAutomationConfig {
   follower_join_interval_secs?: number;
   /** Legacy snapshots default to enabled; the create shortcut restores these windows. */
   minimize_followers_after_join?: boolean;
-  /** Absent only on a legacy snapshot; the UI treats it as 20 seconds. */
+  /** Absent only on a legacy snapshot; the UI treats it as 15 seconds. */
   minimize_followers_delay_secs?: number;
   shortcut: string;
   join_shortcut: string;

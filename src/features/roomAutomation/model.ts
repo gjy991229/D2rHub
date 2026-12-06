@@ -139,7 +139,7 @@ export function roomAutomationConfigsEqual(
     follower_join_mode: config.follower_join_mode ?? "simultaneous",
     follower_join_interval_secs: config.follower_join_interval_secs ?? 3,
     minimize_followers_after_join: config.minimize_followers_after_join ?? true,
-    minimize_followers_delay_secs: config.minimize_followers_delay_secs ?? 20,
+    minimize_followers_delay_secs: config.minimize_followers_delay_secs ?? 15,
     flow: { ...DEFAULT_ROOM_FLOW_TIMING, ...config.flow,
       key_hold_ms: config.flow.key_hold_ms ?? DEFAULT_ROOM_FLOW_TIMING.key_hold_ms,
       chord_hold_ms: config.flow.chord_hold_ms ?? DEFAULT_ROOM_FLOW_TIMING.chord_hold_ms,

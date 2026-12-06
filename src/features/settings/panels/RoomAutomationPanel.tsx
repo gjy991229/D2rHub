@@ -64,7 +64,7 @@ function cloneConfig(config: RoomAutomationConfig): RoomAutomationConfig {
     ...config,
     follower_join_mode: config.follower_join_mode ?? "simultaneous",
     follower_join_interval_secs: config.follower_join_interval_secs ?? 3,
-    minimize_followers_delay_secs: config.minimize_followers_delay_secs ?? 20,
+    minimize_followers_delay_secs: config.minimize_followers_delay_secs ?? 15,
     follower_account_ids: [...config.follower_account_ids],
     flow: { ...config.flow,
       key_hold_ms: config.flow.key_hold_ms ?? DEFAULT_ROOM_FLOW_TIMING.key_hold_ms,
@@ -524,7 +524,7 @@ export function RoomAutomationPanel({
               {(draft.minimize_followers_after_join ?? true) && !independentRooms && (
                 <NumberField
                   label={copy.minimizeAfterJoinDelay}
-                  value={draft.minimize_followers_delay_secs ?? 20}
+                  value={draft.minimize_followers_delay_secs ?? 15}
                   min={0}
                   step={1}
                   max={120}
