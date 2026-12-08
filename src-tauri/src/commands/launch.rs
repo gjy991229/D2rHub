@@ -1086,7 +1086,7 @@ pub(crate) fn preflight_account_meta(
         AuthMode::Steam => {
             preflight_scheme_mod(meta, &context)?;
             let login = meta.steam_login.as_deref().unwrap_or_default();
-            crate::infrastructure::steam::saved_account_id(&config.steam_path, login)?;
+            crate::infrastructure::steam_password::read(&config.accounts_dir, account_id, login)?;
             parse_windows_command_line(&meta.mod_args).map_err(AppError::ConfigReadError)?;
         }
         AuthMode::BattleNet => {
@@ -3385,6 +3385,7 @@ async fn launch_game_client(
         Err(error) => return account_path_error(account_id, AppError::ConfigReadError(error)),
     };
     let mut steam_marker = None;
+    let mut steam_client = None;
     let token_change_monitor = if context.auth_mode == AuthMode::Steam {
         let login = meta.steam_login.as_deref().unwrap_or_default();
         emit(
@@ -3394,16 +3395,26 @@ async fn launch_game_client(
         );
         let marker = format!("--d2rhub-instance-{}", uuid::Uuid::new_v4());
         let steam_args = steam_game_arguments(context.region.registry_region, args);
-        if let Err(error) = crate::infrastructure::steam::launch(
+        let password = match crate::infrastructure::steam_password::read(
+            &config.accounts_dir,
+            account_id,
+            login,
+        ) {
+            Ok(value) => value,
+            Err(error) => return account_path_error(account_id, error),
+        };
+        match crate::infrastructure::steam::launch(
             &config.steam_path,
             login,
+            &password,
             &steam_args,
             &marker,
             || is_cancelled(state, cancellation_ticket),
         )
         .await
         {
-            return account_path_error(account_id, error);
+            Ok(client) => steam_client = Some(client),
+            Err(error) => return account_path_error(account_id, error),
         }
         steam_marker = Some(marker);
         emit(
@@ -3712,6 +3723,29 @@ async fn launch_game_client(
         };
     }
 
+    if let Some(client) = steam_client {
+        if is_cancelled(state, cancellation_ticket) {
+            return cancelled();
+        }
+        emit(
+            "connect",
+            "running",
+            "已确认游戏实例，正在结束本次 Steam 客户端",
+        );
+        if let Err(error) = client.stop().await {
+            return account_path_error(account_id, error);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if game
+            .check_running(state.multi_instance().instances())
+            .is_err()
+        {
+            return account_path_error(
+                account_id,
+                AppError::Unknown("Steam 退出后游戏已结束，已停止队列".into()),
+            );
+        }
+    }
     game.finish(
         state,
         cancellation_ticket,

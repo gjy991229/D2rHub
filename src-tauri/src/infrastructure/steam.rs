@@ -1,4 +1,4 @@
-//! Launch Steam's D2R app under an explicitly selected, remembered desktop account.
+//! Start Steam with the selected credentials, then dispatch its D2R app.
 use crate::error::AppError;
 use serde::Serialize;
 use std::{
@@ -9,13 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 use sysinfo::{ProcessesToUpdate, System};
-use winreg::{
-    enums::{HKEY_CURRENT_USER, KEY_SET_VALUE},
-    RegKey,
-};
+use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
 const APP_ID: u32 = 2536520;
-const STEAM_KEY: &str = r"Software\Valve\Steam";
+
 type Accounts = BTreeMap<String, BTreeMap<String, String>>;
 
 pub(crate) fn installation(configured: &str) -> Result<steamlocate::SteamDir, AppError> {
@@ -97,10 +94,6 @@ fn account_id(accounts: &Accounts, login: &str) -> Result<u32, AppError> {
         })
 }
 
-pub(crate) fn saved_account_id(configured: &str, login: &str) -> Result<u32, AppError> {
-    account_id(&read_accounts(installation(configured)?.path())?, login)
-}
-
 #[derive(Serialize)]
 pub(crate) struct SteamInstallation {
     game_directory: Option<PathBuf>,
@@ -152,59 +145,48 @@ fn steam_process<'a>(sys: &'a System, exe: &Path) -> Option<&'a sysinfo::Process
     })
 }
 
-fn session_matches(sys: &System, exe: &Path, target: u32) -> bool {
-    let Some((pid, user)) = active_session() else {
-        return false;
-    };
-    user == target
-        && sys.process(sysinfo::Pid::from_u32(pid)).is_some_and(|p| {
-            p.exe()
-                .is_some_and(|path| super::system::executable_paths_match(path, exe))
-        })
+pub(crate) struct SteamClient {
+    pid: sysinfo::Pid,
+    user: u32,
+    guard: super::system::LaunchProcessGuard,
 }
 
-fn select_account(root: &Path, login: &str, target: u32) -> Result<(), AppError> {
-    let accounts = read_accounts(root)?;
-    if account_id(&accounts, login)? != target {
-        return Err(AppError::ConfigReadError("Steam 账号已变化，请重试".into()));
-    }
-    let text = preferred_accounts(accounts, login)?;
-    let registry = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(STEAM_KEY, KEY_SET_VALUE | winreg::enums::KEY_QUERY_VALUE)?;
-    let previous = match registry.get_value::<String, _>("AutoLoginUser") {
-        Ok(name) => Some(name),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    registry.set_value("AutoLoginUser", &login)?;
-    if let Err(error) = super::launch_settings::atomic_write(
-        &root.join("config/loginusers.vdf"),
-        text.as_bytes(),
-        true,
-    ) {
-        match previous {
-            Some(value) => registry.set_value("AutoLoginUser", &value)?,
-            None => registry.delete_value("AutoLoginUser")?,
+impl SteamClient {
+    fn for_login(root: &Path, exe: &Path, login: &str) -> Option<Self> {
+        let target = account_id(&read_accounts(root).ok()?, login).ok()?;
+        let (pid, user) = active_session()?;
+        if user != target {
+            return None;
         }
-        return Err(error);
+        let guard = super::system::LaunchProcessGuard::capture(pid, exe)?;
+        Some(Self {
+            pid: sysinfo::Pid::from_u32(pid),
+            user,
+            guard,
+        })
     }
-    Ok(())
-}
 
-fn preferred_accounts(mut accounts: Accounts, login: &str) -> Result<String, AppError> {
-    for fields in accounts.values_mut() {
-        let selected = fields
-            .get("AccountName")
-            .is_some_and(|name| name.eq_ignore_ascii_case(login));
-        let key = fields
-            .keys()
-            .find(|k| k.eq_ignore_ascii_case("MostRecent"))
-            .cloned()
-            .unwrap_or_else(|| "MostRecent".into());
-        fields.insert(key, if selected { "1" } else { "0" }.into());
+    pub(crate) async fn stop(self) -> Result<(), AppError> {
+        if self.guard.has_exited() {
+            return Ok(());
+        }
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::Some(&[self.pid]));
+        if active_session() != Some((self.pid.as_u32(), self.user)) || !self.guard.is_running() {
+            return Err(AppError::Unknown("Steam 活动会话已变更，已停止队列".into()));
+        }
+        if !sys.process(self.pid).is_some_and(|p| p.kill()) {
+            return Err(AppError::Unknown("结束本次 Steam 客户端失败".into()));
+        }
+        let started = Instant::now();
+        while !self.guard.has_exited() {
+            if started.elapsed() > Duration::from_secs(15) {
+                return Err(AppError::Unknown("等待 Steam 退出超时".into()));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Ok(())
     }
-    keyvalues_serde::to_string_with_key(&accounts, "users")
-        .map_err(|_| AppError::ConfigWriteError("无法更新 Steam 账号选择".into()))
 }
 
 /// Keep the client's own login flow (including Steam Guard). Dispatch the game
@@ -212,14 +194,15 @@ fn preferred_accounts(mut accounts: Accounts, login: &str) -> Result<String, App
 pub(crate) async fn launch(
     configured: &str,
     login: &str,
+    password: &str,
     args: &[String],
     marker: &str,
     cancelled: impl Fn() -> bool,
-) -> Result<(), AppError> {
+) -> Result<SteamClient, AppError> {
     let steam = installation(configured)?;
     let root = steam.path();
     let exe = root.join("steam.exe");
-    let target = account_id(&read_accounts(root)?, login)?;
+
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All);
     if cancelled() {
@@ -236,55 +219,54 @@ pub(crate) async fn launch(
             ));
         }
     }
-    if !session_matches(&sys, &exe, target) {
-        if let Some(previous) = steam_process(&sys, &exe) {
-            // Stop only the verified client process. Its already-launched D2R
-            // processes stay under the existing instance registry's ownership.
-            if active_session().map(|(pid, _)| pid) != Some(previous.pid().as_u32()) {
-                return Err(AppError::ConfigReadError(
-                    "Steam 正在启动或存在其他会话，请等待当前客户端就绪后重试".into(),
-                ));
-            }
-            if !previous.kill() {
-                return Err(AppError::Unknown(
-                    "无法结束原 Steam 客户端以切换账号".into(),
-                ));
-            }
-            let start = Instant::now();
-            loop {
-                if cancelled() {
-                    return Err(AppError::LaunchCancelled);
-                }
-                sys.refresh_processes(ProcessesToUpdate::All);
-                if steam_process(&sys, &exe).is_none() {
-                    break;
-                }
-                if start.elapsed() > Duration::from_secs(15) {
-                    return Err(AppError::Unknown("等待 Steam 客户端退出超时".into()));
-                }
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
+    if let Some(previous) = steam_process(&sys, &exe) {
+        // Stop only the verified client process. Its already-launched D2R
+        // processes stay under the existing instance registry's ownership.
+        if active_session().map(|(pid, _)| pid) != Some(previous.pid().as_u32()) {
+            return Err(AppError::ConfigReadError(
+                "Steam 正在启动或存在其他会话，请等待当前客户端就绪后重试".into(),
+            ));
         }
-        select_account(root, login, target)?;
-        Command::new(&exe).current_dir(root).spawn()?;
+        if !previous.kill() {
+            return Err(AppError::Unknown(
+                "无法结束原 Steam 客户端以切换账号".into(),
+            ));
+        }
         let start = Instant::now();
         loop {
             if cancelled() {
                 return Err(AppError::LaunchCancelled);
             }
             sys.refresh_processes(ProcessesToUpdate::All);
-            if session_matches(&sys, &exe, target) {
+            if steam_process(&sys, &exe).is_none() {
                 break;
             }
-            if start.elapsed() > Duration::from_secs(180) {
-                return Err(AppError::Unknown(
-                    "未检测到目标 Steam 账号登录，请在 Steam 中完成登录与 Steam Guard 验证后重试"
-                        .into(),
-                ));
+            if start.elapsed() > Duration::from_secs(15) {
+                return Err(AppError::Unknown("等待 Steam 客户端退出超时".into()));
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
+    Command::new(&exe)
+        .current_dir(root)
+        .args(["-login", login, password])
+        .spawn()?;
+    let start = Instant::now();
+    let client = loop {
+        if cancelled() {
+            return Err(AppError::LaunchCancelled);
+        }
+        if let Some(client) = SteamClient::for_login(root, &exe, login) {
+            break client;
+        }
+        if start.elapsed() > Duration::from_secs(180) {
+            return Err(AppError::Unknown(
+                "未检测到目标 Steam 账号登录，请在 Steam 中完成登录与 Steam Guard 验证后重试"
+                    .into(),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
     if cancelled() {
         return Err(AppError::LaunchCancelled);
     }
@@ -295,7 +277,7 @@ pub(crate) async fn launch(
         .args(args)
         .arg(marker)
         .spawn()?;
-    Ok(())
+    Ok(client)
 }
 
 #[cfg(test)]
@@ -323,35 +305,11 @@ mod tests {
             assert_eq!(info.accounts, ["alpha", "bravo"]);
             assert!(info.game_directory.is_none());
             assert_eq!(
-                saved_account_id(path.to_str().unwrap(), "BRAVO").unwrap(),
+                account_id(&read_accounts(source.path()).unwrap(), "BRAVO").unwrap(),
                 2
             );
         }
         assert!(installation(root.join("missing").to_str().unwrap()).is_err());
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn selects_b_by_login_name_and_preserves_the_other_saved_fields() {
-        let fixture = r#""users" {
-            "76561197960265729" { "AccountName" "alpha" "MostRecent" "1" "PersonaName" "shared" }
-            "76561197960265730" { "AccountName" "bravo" "mostrecent" "0" "PersonaName" "shared" "RememberPassword" "1" }
-        }"#;
-        let before: Accounts = keyvalues_serde::from_str(fixture).unwrap();
-        assert_eq!(account_id(&before, "BRAVO").unwrap(), 2);
-        assert!(account_id(&before, "shared").is_err());
-        let serialized = preferred_accounts(before.clone(), "BRAVO").unwrap();
-        let (after, key): (Accounts, _) = keyvalues_serde::from_str_with_key(&serialized).unwrap();
-        assert_eq!(key, "users");
-        let mut expected = before;
-        expected
-            .get_mut("76561197960265729")
-            .unwrap()
-            .insert("MostRecent".into(), "0".into());
-        expected
-            .get_mut("76561197960265730")
-            .unwrap()
-            .insert("mostrecent".into(), "1".into());
-        assert_eq!(after, expected);
     }
 }

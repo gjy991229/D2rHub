@@ -1,4 +1,7 @@
-import { type Dispatch, type SetStateAction } from "react";
+import { invokeCommand } from "../../../platform/tauri";
+import { showToast } from "../../../components/ui/Toast";
+import { Button } from "../../../components/ui/Button";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { Input } from "../../../components/ui/Input";
 import { ResolutionInput } from "../../../components/ui/ResolutionInput";
 import { CaptureWindowPositionButton } from "../../windowLayouts/CaptureWindowPositionButton";
@@ -22,6 +25,27 @@ export type GameSettingsTab =
   | "game_audio"
   | "game_gameplay"
   | "game_automap";
+
+function SteamPasswordField({ id, en }: { id: string; en: boolean }) {
+  const [password, setPassword] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function save() {
+    setSaving(true);
+    try {
+      await invokeCommand("save_steam_password", { accountId: id, password });
+      setPassword("");
+      showToast("success", en ? "Steam password saved" : "Steam 密码已保存");
+    } catch (error) {
+      showToast("error", String(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <div className="mt-3 flex items-end gap-2">
+    <Input type="password" autoComplete="off" label={en ? "Steam password" : "Steam 密码"} value={password} disabled={saving} onChange={e => setPassword(e.target.value)} />
+    <Button size="sm" disabled={!password || saving} onClick={() => void save()}>{en ? "Save password" : "保存密码"}</Button>
+  </div>;
+}
 
 interface AccountsPanelProps {
   accounts: AccountMeta[];
@@ -189,6 +213,7 @@ export function AccountsPanel({
             <div className="min-w-0">
               <p className="text-sm font-bold text-text-primary">{selectedAccount.display_name || selectedAccount.id} · {copy.title}</p>
             </div>
+            {selectedAccount.auth_mode === "steam" && gameSettingsTab === "launch" && <SteamPasswordField key={selectedAccount.id} id={selectedAccount.id} en={en} />}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
               <div className="section-nav" role="tablist" aria-label={copy.categories}>
                 {gameSubTabs.map((tab, index) => {

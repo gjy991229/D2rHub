@@ -15,5 +15,6 @@ pub mod module_config;
 pub(crate) mod physical_input;
 pub(crate) mod process;
 pub(crate) mod steam;
+pub(crate) mod steam_password;
 pub(crate) mod system;
 pub(crate) mod verified_file;

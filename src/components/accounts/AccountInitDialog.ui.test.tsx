@@ -68,7 +68,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
-it("adds a remembered Steam account without requesting a Hub password or a configured Battle.net path", async () => {
+it("requires a Steam password without requiring a Battle.net path", async () => {
   mocks.config.cn_game_path = "";
   mocks.config.global_game_path = "";
   vi.mocked(invokeCommand).mockImplementation(async (command) => command === "get_steam_installation"
@@ -81,13 +81,15 @@ it("adds a remembered Steam account without requesting a Hub password or a confi
   fireEvent.click(screen.getByRole("button", { name: "连接 Steam" }));
   const steamPath = "D:/Custom Steam/steam.exe";
   fireEvent.change(screen.getByRole("textbox", { name: "Steam 路径" }), { target: { value: steamPath } });
-  await screen.findByRole("option", { name: "bravo" });
+  await waitFor(() => expect(invokeCommand).toHaveBeenCalledWith("get_steam_installation", { steamPath }));
   expect(invokeCommand).toHaveBeenCalledWith("get_steam_installation", { steamPath });
   fireEvent.change(screen.getByRole("combobox", { name: /Steam 登录名/ }), { target: { value: "bravo" } });
+  expect((screen.getByRole("button", { name: "添加账号" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Steam 密码"), { target: { value: "test-password" } });
   fireEvent.click(screen.getByRole("button", { name: "添加账号" }));
   await waitFor(() => expect(onDone).toHaveBeenCalledWith("steam-id"));
   expect(mocks.patch).toHaveBeenCalledWith({ steam_path: steamPath });
-  expect(mocks.createAccount).toHaveBeenCalledWith("BoHub", "steam", "KR", undefined, "zhTW", "zhTW", false, "bravo");
+  expect(mocks.createAccount).toHaveBeenCalledWith("BoHub", "steam", "KR", undefined, "zhTW", "zhTW", false, "bravo", "test-password");
 });
 
 describe("account creation wizard", () => {

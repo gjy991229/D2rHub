@@ -387,6 +387,7 @@ impl TimestampProvider for SystemTimestampProvider {
 }
 
 struct AccountCreationAdapter<'a> {
+    steam_password: Option<&'a str>,
     config: &'a GlobalConfig,
     state: &'a SharedState,
 }
@@ -431,7 +432,7 @@ impl AccountCreationRepository for AccountCreationAdapter<'_> {
         }
         if context.auth_mode == AuthMode::Steam {
             let login = account.steam_login.as_deref().unwrap_or_default();
-            crate::infrastructure::steam::saved_account_id(&self.config.steam_path, login)?;
+
             for id in AccountManager::list_ids(&self.config.accounts_dir) {
                 let other = AccountManager::load_meta(&self.config.accounts_dir, &id)?;
                 if other.auth_mode.as_deref() == Some("steam")
@@ -488,6 +489,29 @@ impl AccountCreationRepository for AccountCreationAdapter<'_> {
         if let Err(error) = write_account_meta_to_directory(&staged, &account) {
             let _ = remove_path_if_exists(&staged);
             return Err(error);
+        }
+        if let Some(login) = account
+            .steam_login
+            .as_deref()
+            .filter(|_| context.auth_mode == AuthMode::Steam)
+        {
+            if let Err(error) = crate::infrastructure::steam_password::save(
+                &self.config.accounts_dir,
+                &account.id,
+                login,
+                self.steam_password.unwrap_or_default(),
+            ) {
+                let _ = remove_path_if_exists(&staged);
+                return Err(error);
+            }
+            if let Err(error) = replace_path_with_backup(&staged, &dir, &backup) {
+                crate::infrastructure::steam_password::remove(
+                    &self.config.accounts_dir,
+                    &account.id,
+                )?;
+                return Err(error);
+            }
+            return Ok(());
         }
         replace_path_with_backup(&staged, &dir, &backup)
     }
@@ -881,12 +905,21 @@ impl AccountDeletionCleanupPort for AccountDeletionCleanupAdapter<'_> {
     }
 
     fn notify_account_removed(&self, account_id: &str) -> Vec<(String, String)> {
-        self.state
+        let mut warnings: Vec<_> = self
+            .state
             .capabilities()
             .notify_account_removed(account_id)
             .into_iter()
             .map(|(capability_id, failure)| (capability_id.to_string(), failure.message))
-            .collect()
+            .collect();
+        if let Some(cfg) = self.state.configuration().snapshot() {
+            if let Err(error) =
+                crate::infrastructure::steam_password::remove(&cfg.accounts_dir, account_id)
+            {
+                warnings.push(("Steam 凭据".into(), error.to_string()));
+            }
+        }
+        warnings
     }
 }
 
@@ -993,6 +1026,7 @@ pub fn create_account(
     nickname: String,
     auth_mode: Option<String>,
     steam_login: Option<String>,
+    steam_password: Option<String>,
     region: Option<String>,
     token: Option<String>,
     allow_pending_token: Option<bool>,
@@ -1077,6 +1111,7 @@ pub fn create_account(
     };
 
     let repository = AccountCreationAdapter {
+        steam_password: steam_password.as_deref(),
         config: &cfg,
         state: state.inner(),
     };
@@ -1134,6 +1169,29 @@ pub fn update_account_meta(
             voice_language: voicelanguage,
         },
     )
+}
+
+#[tauri::command]
+pub fn save_steam_password(
+    state: tauri::State<'_, SharedState>,
+    account_id: String,
+    password: String,
+) -> Result<(), AppError> {
+    let _lease = state
+        .multi_instance()
+        .account_leases()
+        .try_acquire(&account_id)?;
+    let cfg = state
+        .configuration()
+        .snapshot()
+        .ok_or_else(|| AppError::ConfigReadError("全局配置尚未加载".into()))?;
+    let account = AccountManager::load_meta(&cfg.accounts_dir, &account_id)?;
+    let login = account
+        .steam_login
+        .as_deref()
+        .filter(|_| account.auth_mode.as_deref() == Some("steam"))
+        .ok_or_else(|| AppError::ConfigReadError("请选择 Steam 账号".into()))?;
+    crate::infrastructure::steam_password::save(&cfg.accounts_dir, &account_id, login, &password)
 }
 
 /// 在共用同一套客户端与 Token 的国际服服务器之间切换。

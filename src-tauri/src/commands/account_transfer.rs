@@ -498,7 +498,7 @@ fn prepare_imported_credentials(
             }
             meta.initialized = true;
             warnings.push(format!(
-                "{}：启动前请在本机 Steam 登录并记住该账号",
+                "{}：启动前请在设置 → 账号与实例中保存 Steam 密码",
                 meta.display_name
             ));
             Ok(false)

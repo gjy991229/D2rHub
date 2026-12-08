@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="zh-CN" data-theme="sand">
 <head>
-  <meta name="d2rhub-version" content="0.9.125-beta.2">
+  <meta name="d2rhub-version" content="0.9.125-beta.3">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark light">
@@ -407,7 +407,7 @@
 <div class="shell">
   <aside class="sidebar guide-sidebar">
     <div id="guideNav">
-      <div class="brand"><div class="brand-mark">D2</div><div><strong>D2RHub</strong><span>QUICK START · v0.9.125-beta.2</span></div></div>
+      <div class="brand"><div class="brand-mark">D2</div><div><strong>D2RHub</strong><span>QUICK START · v0.9.125-beta.3</span></div></div>
       <div class="nav-title">你想做什么</div>
       <a class="nav-link" href="#guide-multi">打开多个游戏账号</a>
       <a class="nav-link" href="#guide-audio">自动记录刷图与掉落</a>
@@ -420,7 +420,7 @@
     <div id="referenceNav">
     <div class="brand">
       <div class="brand-mark">D2</div>
-      <div><strong>D2RHub</strong><span>USER MANUAL · v0.9.125-beta.2</span></div>
+      <div><strong>D2RHub</strong><span>USER MANUAL · v0.9.125-beta.3</span></div>
     </div>
     <nav id="nav">
       <div class="nav-title">开始</div>
@@ -486,11 +486,11 @@
 
     <header class="hero" id="overview">
       <p class="eyebrow">CURRENT MANUAL · 2026-11-08</p>
-      <h1>D2RHub v0.9.125-beta.2<br>使用手册</h1>
+      <h1>D2RHub v0.9.125-beta.3<br>使用手册</h1>
       <p class="lede">当前版本：视觉资源仅用于拼房跟随，默认不下载，应用跟随模式时确认下载，也可在下载页手动下载。计时按游戏进程累计，主城和主界面暂停，历史时间直接汇总。OCR 仅用于拼房跟随。旧声纹成品通过 Hub 启动时尝试自动升级到 r8；原始加工来源缺失时，请在 Mod 管理中选择来源同名重做。识别设置可选择计时显示格式。主城暂停保留累计值，启动时等待进入游戏。下方旧版场景分段、TZ 和地区 OCR 的说明不适用于本测试版。</p>
-      <p class="lede">本手册适用于 v0.9.125-beta.2，覆盖正常 / 纯净模式、双客户端、多账号认证、Mod 加工、自动跟房与分房、识别统计和悬浮窗。</p>
+      <p class="lede">本手册适用于 v0.9.125-beta.3，覆盖正常 / 纯净模式、双客户端、多账号认证、Mod 加工、自动跟房与分房、识别统计和悬浮窗。</p>
       <div class="meta-row">
-        <span class="badge accent">适用版本 v0.9.125-beta.2</span>
+        <span class="badge accent">适用版本 v0.9.125-beta.3</span>
         <span class="badge">Windows 11</span>
         <span class="badge">Audio Telemetry</span>
         <span class="badge">本地数据</span>
@@ -582,7 +582,7 @@
         <li><strong>Battle.net.exe：</strong>新增国服账号时选择国服客户端的这个文件，战网认证与网页 Token 都需要。新增国际服账号只需填写国际服游戏安装目录。</li>
       </ul>
       <p>如果存档目录暂时没有 <code>Settings.json</code>，账号创建、登录和多开仍可用，但画质编辑、账号独立游戏配置和系统配置快照不可用。先用对应客户端正常进入一次游戏，通常会生成该文件。</p>
-      <p><strong>Steam 版：</strong>先在 Steam 安装暗黑 II 重制版，并用每个拥有游戏的账号登录一次、勾选“记住我”。在“添加账号”第一步填写昵称、国际服区服和语言，第二步选择 Steam，第三步填写 Steam 安装目录或 steam.exe 路径（留空自动探测）。Hub 从该目录读取已保存的登录名，并从对应游戏库定位游戏。选择要绑定的 Steam 登录名。账号启动参数随游戏启动传入；例如亚服可填写 <code>-mod BoHub -txt -assettestmode 1</code>，Hub 自动补充 <code>-address kr.actual.battle.net</code>。手动填写完整参数时沿用其中的地址。Steam Guard 和战网绑定在官方窗口完成。账号可加入普通启动队列和已保存的方案；切换 Steam 账号会重启当前 Steam 客户端，Hub 确认目标账号登录后再启动游戏。账号导出只携带登录名，换机需在 Steam 重新登录。</p>
+      <p><strong>Steam 版：</strong>先在 Steam 安装暗黑 II 重制版。在“添加账号”第一步填写昵称、国际服区服和语言，第二步选择 Steam，第三步填写 Steam 安装目录或 steam.exe 路径（留空自动探测）。Hub 从该目录读取已保存的登录名，并从对应游戏库定位游戏。填写 Steam 登录名和密码；密码保存在本机 Windows 凭据管理器，启动时通过命令行传给 Steam。已有账号可在“设置 → 账号与实例 → 启动”补录或更新密码。账号启动参数随游戏启动传入；例如亚服可填写 <code>-mod BoHub -txt -assettestmode 1</code>，Hub 自动补充 <code>-address kr.actual.battle.net</code>。手动填写完整参数时沿用其中的地址。Steam Guard 和战网绑定在官方窗口完成。账号可加入普通启动队列和已保存的方案；切换 Steam 账号会重启当前 Steam 客户端，Hub 确认目标账号登录后再启动游戏。账号导出只携带登录名，换机需重新填写密码。Hub 确认目标游戏实例并清除单实例限制后结束 Steam 客户端，再继续队列。</p>
       <p>以上名称只限制最后一级文件夹或文件，前缀路径不限。选择路径和保存修改时会检查名称及是否可访问；不使用的客户端档案可以留空。战网认证启动后若实际游戏目录与 Hub 配置不一致，程序会提示并继续管理本次新游戏进程；请核对战网安装位置与 Hub 路径，识别和跟房会按实际运行目录校验 Mod。</p>
       <h3>辅助路径</h3>
       <p>Agent 目录和 <code>%APPDATA%\Battle.net</code> 用于战网运行环境切换。配置 Edge / Chrome 后，网页 Token 登录会使用隔离浏览器档案；未配置时，向导会通过系统默认浏览器打开登录页，仍可复制链接完成认证。</p>
@@ -936,7 +936,7 @@
 
     </div>
     <footer class="footer">
-      D2RHub v0.9.125-beta.2 · 非 Blizzard Entertainment 官方项目。Diablo、Diablo II: Resurrected 与 Battle.net 为其各自权利人的商标。
+      D2RHub v0.9.125-beta.3 · 非 Blizzard Entertainment 官方项目。Diablo、Diablo II: Resurrected 与 Battle.net 为其各自权利人的商标。
     </footer>
   </main>
 </div>

@@ -70,7 +70,7 @@ impl<'a> AccountCreationService<'a> {
             AuthMode::Steam => {
                 if request.token.is_some() {
                     return Err(AppError::ConfigReadError(
-                        "Steam 账号不需要录入 Token 或密码".into(),
+                        "Steam 账号不接受战网 Token".into(),
                     ));
                 }
                 let login = request

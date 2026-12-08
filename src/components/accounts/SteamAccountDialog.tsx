@@ -21,6 +21,7 @@ export function SteamAccountDialog({ en, header, alias, region, language, voice,
   const { config, patch } = useGlobalConfig();
   const [steamPath, setSteamPath] = useState(config?.steam_path ?? "");
   const [installation, setInstallation] = useState<SteamInstallation | null>(null);
+  const [password, setPassword] = useState("");
   const [login, setLogin] = useState("");
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -36,14 +37,14 @@ export function SteamAccountDialog({ en, header, alias, region, language, voice,
       void invokeCommand<SteamInstallation>("get_steam_installation", { steamPath: steamPath.trim() }).then(result => {
         if (!active) return;
         setInstallation(result);
-        setLogin(previous => result.accounts.includes(previous) ? previous : result.accounts[0] || "");
+
       }).catch(reason => { if (active) setError(String(reason)); });
     }, 200);
     return () => { active = false; window.clearTimeout(timer); };
   }, [refresh, steamPath]);
 
   const save = async () => {
-    if (!login || !installation?.game_directory || savingRef.current) return;
+    if (!login.trim() || !password || !installation?.game_directory || savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     setError("");
@@ -51,7 +52,8 @@ export function SteamAccountDialog({ en, header, alias, region, language, voice,
       if (steamPath.trim() !== (config?.steam_path ?? "")) {
         await patch({ steam_path: steamPath.trim() });
       }
-      const id = await createAccount(alias, "steam", region, undefined, language, voice, false, login);
+      const id = await createAccount(alias, "steam", region, undefined, language, voice, false, login.trim(), password);
+      setPassword("");
       onDone(id);
       onClose();
     } catch (reason) {
@@ -64,10 +66,10 @@ export function SteamAccountDialog({ en, header, alias, region, language, voice,
 
   return <Modal open width="max-w-xl" title={en ? "Add account" : "添加账号"} onClose={onClose} dismissible={!saving}
     footer={<><Button variant="ghost" disabled={saving} onClick={onBack}>{en ? "Back" : "返回"}</Button>
-      <Button variant="primary" loading={saving} disabled={!login || !installation?.game_directory} onClick={() => void save()}>{en ? "Add account" : "添加账号"}</Button></>}>
+      <Button variant="primary" loading={saving} disabled={!login.trim() || !password || !installation?.game_directory} onClick={() => void save()}>{en ? "Add account" : "添加账号"}</Button></>}>
     <div className="account-init space-y-3" data-i18n-skip="true">
       {header}
-      <p>{en ? "Sign in once in Steam with Remember me. Switching accounts restarts Steam. Complete Steam Guard in Steam when prompted." : "请先在 Steam 登录并勾选「记住我」。切换账号会重启 Steam；如需 Steam Guard 验证，请在 Steam 窗口完成。"}</p>
+      <p>{en ? "The password is saved in Windows Credential Manager and passed to Steam at launch. Complete Steam Guard in Steam if prompted." : "密码保存在 Windows 凭据管理器，启动时通过命令行传给 Steam。如需 Steam Guard 验证，请在 Steam 窗口完成。"}</p>
       <SteamPathField en={en} value={steamPath} disabled={saving} onChange={path => {
         if (path === steamPath) return;
         setInstallation(null);
@@ -75,11 +77,12 @@ export function SteamAccountDialog({ en, header, alias, region, language, voice,
         setSteamPath(path);
       }} />
       <label className="block">{en ? "Steam login" : "Steam 登录名"}
-        <select className="w-full" value={login} disabled={saving || !installation?.accounts.length} onChange={event => setLogin(event.target.value)}>
-          {installation?.accounts.map(name => <option key={name}>{name}</option>)}
-        </select>
+        <input className="line-input w-full" list="steam-saved-logins" autoComplete="off" value={login} disabled={saving} onChange={event => setLogin(event.target.value)} />
+        <datalist id="steam-saved-logins">{installation?.accounts.map(name => <option key={name} value={name} />)}</datalist>
       </label>
-      {installation && !installation.accounts.length && <p role="status">{en ? "No remembered accounts. Sign in to Steam, then refresh." : "未找到已记住的账号。请在 Steam 登录后刷新。"}</p>}
+      <label className="block">{en ? "Steam password" : "Steam 密码"}
+        <input className="line-input w-full" type="password" autoComplete="off" value={password} disabled={saving} onChange={event => setPassword(event.target.value)} />
+      </label>
       {installation && !installation.game_directory && <p role="status">{en ? "Install Diablo II: Resurrected in your Steam library, then refresh." : "未在 Steam 游戏库中找到暗黑 II 重制版，请安装后刷新。"}</p>}
       <Button size="sm" disabled={saving} onClick={() => setRefresh(n => n + 1)}>{en ? "Refresh Steam accounts" : "刷新 Steam 账号"}</Button>
       {error && <p role="alert" className="text-error">{error}</p>}

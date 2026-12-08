@@ -644,7 +644,7 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
         {stage > 0 && <div className="account-init-summary"><span className="account-init-avatar"><UserRound size={17} /></span><strong>{nickname}</strong><span className="account-init-summary-region"><Globe2 size={13} />{regionLabel}</span></div>}
         {!bnetRunning && <header className="account-init-heading">
           <h3 ref={headingRef} tabIndex={-1}>{stage === 0 ? copy.profileTitle : stage === 1 ? copy.authTitle : copy.connectTitle}</h3>
-          <p>{stage === 0 ? copy.profileDescription : stage === 1 ? copy.authDescription : addingSteam ? (en ? "Choose a remembered Steam login." : "选择 Steam 已记住的账号。") : copy.connectDescription}</p>
+          <p>{stage === 0 ? copy.profileDescription : stage === 1 ? copy.authDescription : addingSteam ? (en ? "Enter your Steam login and password." : "填写 Steam 登录名和密码。") : copy.connectDescription}</p>
         </header>}
   </>;
 
@@ -719,7 +719,7 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
           {steamAvailable && <label className="account-init-auth-option" data-selected={steamSelected}>
             <input type="radio" name="account-init-auth" value="steam" checked={steamSelected} onChange={() => { setSteamSelected(true); setError(null); }} />
             <span className="account-init-auth-icon"><MonitorPlay size={21} /></span>
-            <span className="account-init-auth-copy"><strong>Steam</strong><span>{en ? "Launch using a remembered Steam login." : "使用 Steam 已记住的账号启动游戏。"}</span></span>
+            <span className="account-init-auth-copy"><strong>Steam</strong><span>{en ? "Launch using a Steam login and password." : "使用 Steam 账号和密码启动游戏。"}</span></span>
             <span className="account-init-radio">{steamSelected && <Check size={12} />}</span>
           </label>}
           {region === "CN" && <label className="account-init-auth-option" data-selected={authMode === "bnet"} data-disabled={!cnBattleNetModeAvailable}>
