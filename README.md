@@ -5,13 +5,9 @@
   <p>管理账号、启动游戏，按需添加识别统计和自动跟房。</p>
 </div>
 
-当前版本 **v0.9.122**。
+[下载安装](https://github.com/gjy991229/D2RHub/releases/latest) · [使用手册](docs/user-guide.html) · [更新记录](CHANGELOG.md)
 
-本版移除建房、跟房快捷键及启动方案的 Mod 功能预检，修复旧版拾取按钮连带阻断识别的问题。完整变更见 [v0.9.122 发行说明](docs/releases/v0.9.122.md)。
-
-[下载安装](https://github.com/gjy991229/D2RHub/releases/latest) · [使用手册](docs/user-guide.html) 提供多开、识别、跟房和组合使用的分步路线。[加工器源码](https://github.com/gjy991229/d2r-audio-mod) 单独维护，EXE 随 Hub 安装和更新，不再独立下载或互认软件版本。LiteHub、BoHub、NullHub 仍按需下载。
-
-已有成品可增补兼容模块；覆盖更新和模块协议不一致时，从原始源 Mod 与旧模块配置生成新目录，校验后替换同名成品。批量操作提供计划预览、串行处理、逐项结果及失败重试，不自动切换账号。房间工具 r33 保留默认地狱和原创建时序，加入直接发送原生 JoinGame 消息。
+Mod 加工器随 Hub 安装和更新。LiteHub、BoHub、NullHub 可在应用内按需下载。[加工器源码](https://github.com/gjy991229/d2r-audio-mod)
 
 ## 本地数据与边界
 
@@ -23,18 +19,7 @@ D2RHub 会使用进程、窗口、注册表、全局快捷键和按需启用的�
 
 ## 开发与贡献
 
-需要 Windows、Node.js、Rust MSVC、Visual Studio C++ 构建工具和 WebView2。完整前置条件见 [开发指南](docs/DEVELOPMENT.md)。
-
-```powershell
-npm ci
-npm run tauri dev
-```
-
-```powershell
-python -m pip install -r scripts/publisher-requirements.txt
-npm run check
-npm run build
-```
+首次运行桌面应用，需要在 Windows 上检出 D2rHub 和配套的 `d2r-audio-mod` 源码。`npm run tauri dev` 会先构建加工器，再启动应用。所需工具、配套提交和完整命令见[开发指南](docs/DEVELOPMENT.md#本地运行)。
 
 - [架构说明](docs/architecture.md)：产品边界、代码分层与配置归属。
 - [贡献指南](CONTRIBUTING.md)：修改原则、检查命令和提交流程。
@@ -46,9 +31,7 @@ npm run build
 
 D2RHub is a local Windows tool for managing multiple Diablo II: Resurrected accounts, separate CN/Global installations, authentication, launch groups, and per-account settings. Optional extensions provide audio-based run tracking, room automation, desktop overlays, and Bongo Cat.
 
-Version **0.9.122** shares operational preferences across launch schemes while retaining explicit account overrides, improves localized scene recognition and timing, updates chat collaboration signals, and adds a default Hell option for in-game room creation.
-
-[Download](https://github.com/gjy991229/D2RHub/releases/latest), configure a game and save directory, then add and initialize an account. The [Mod processor](https://github.com/gjy991229/d2r-audio-mod) ships with Hub. Account data stays on this computer; the app does not read/write game memory or inject DLLs. See the [manual](docs/user-guide.html), [development guide](docs/DEVELOPMENT.md), and [security policy](SECURITY.md).
+[Download](https://github.com/gjy991229/D2RHub/releases/latest), configure a game and save directory, then add and initialize an account. Account data stays on this computer. The Mod processor ships with Hub. Building the desktop app requires both source repositories. See the [manual](docs/user-guide.html), [changelog](CHANGELOG.md), [development guide](docs/DEVELOPMENT.md), and [security policy](SECURITY.md).
 
 ## 许可
 

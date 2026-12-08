@@ -30,7 +30,12 @@ def build():
     if os.environ.get('D2RHUB_PROCESSOR_PREBUILT') == '1':
         verify_prepared()
         return
-    repo = Path(os.environ.get('D2RHUB_PROCESSOR_REPO', str(ROOT.parent / 'd2r-audio-mod')))
+    repo = Path(os.environ.get('D2RHUB_PROCESSOR_REPO', ROOT.parent / 'd2r-audio-mod')).resolve()
+    if not (repo / 'Cargo.toml').is_file():
+        raise SystemExit(
+            f'Mod processor source not found at {repo}. Follow docs/DEVELOPMENT.md to check out '
+            'd2r-audio-mod, or set D2RHUB_PROCESSOR_REPO to its source directory.'
+        )
     target = repo / 'target'
     subprocess.run(['cargo', 'build', '--locked', '--release', '--bin', 'd2r-audio-mod',
                     '--target-dir', str(target)], cwd=repo, check=True)

@@ -28,13 +28,14 @@
 
 ## 提交前验证
 
-在仓库根目录运行：
+按[开发指南](docs/DEVELOPMENT.md)准备同级加工器仓库后，在 Hub 根目录运行：
 
 ```powershell
 npm ci
 python -m pip install -r scripts/publisher-requirements.txt
 npm run check
 npm run build
+npm run build:processor
 Set-Location src-tauri
 cargo fmt -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings

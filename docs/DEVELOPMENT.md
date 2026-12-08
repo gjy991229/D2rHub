@@ -9,14 +9,18 @@ D2RHub 是 React / TypeScript + Tauri / Rust 的 Windows 桌面应用。先阅�
 - Rust stable，`x86_64-pc-windows-msvc` 工具链。
 - Visual Studio Build Tools 的 C++ 桌面开发与 Windows SDK。
 - Microsoft Edge WebView2 Runtime、Git。
-- 运行发布器测试另需 Python 3.10+ 及 `scripts/publisher-requirements.txt`。
+- Python 3.10+ 用于构建内置 Mod 加工器。运行发布器测试还需安装 `scripts/publisher-requirements.txt` 中的依赖。
 
 Windows 构建前置条件详见 [Tauri 文档](https://v2.tauri.app/start/prerequisites/#windows)。
 
 ## 本地运行
 
+从同一父目录检出 Hub 和加工器，使用与 Hub CI 相同的加工器提交。已有加工器检出时，也可以设置环境变量 `D2RHUB_PROCESSOR_REPO` 指向其源码目录。
+
 ```powershell
-git clone https://github.com/gjy991229/D2RHub.git
+git clone https://github.com/gjy991229/D2rHub.git
+git clone https://github.com/gjy991229/d2r-audio-mod.git
+git -C d2r-audio-mod checkout 5f6bf732145e6dad49191931b4d4a5eff65ebc6d
 Set-Location D2RHub
 npm ci
 npm run tauri dev
@@ -39,6 +43,8 @@ npm run check
 # 单独生成前端生产产物
 npm run build
 
+# Rust 编译需要加工器清单，首次检出先生成
+npm run build:processor
 # Rust 规则、兼容迁移和平台适配
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
@@ -92,7 +98,7 @@ Mod 的功能协议、参数与目录模型、完整性验证、文件事务、�
 
 ## 资源与生成文件
 
-资源来源、授权和打包边界见 [资源目录说明](../resources/README.md)。加工器属于独立的 [d2r-audio-mod 仓库](https://github.com/gjy991229/d2r-audio-mod)，按需下载安装，不在 Hub 中提交或内置 EXE；不需要同步 sidecar 才能构建 Hub。
+桌面开发和安装器构建都会从加工器源码生成 EXE、摘要清单和许可文件，写入 `src-tauri/processor/`。安装器将这些文件一并分发。资源来源与打包范围见[资源目录说明](../resources/README.md)。
 
 `node_modules/`、`dist/`、`src-tauri/target/`、`artifacts/`、本地配置、账号 Token、数据库、日志和凭据不提交。`src-tauri/gen/schemas/` 是 Tauri 生成的 IPC/权限描述，变更时需与命令和 capability 一起核对；不要手工改生成文件以绕过约束。
 
