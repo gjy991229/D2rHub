@@ -3147,62 +3147,27 @@ async fn launch_single(
             AppError::RegistryError("未建立启动前 WEB_TOKEN 基线，已停止队列".into()),
         );
     };
-    let start = std::time::Instant::now();
-    let key_start = d2r_started_at + std::time::Duration::from_secs(2);
-    let key_deadline = key_start + LOGIN_KEY_SEND_WINDOW;
-    let mut next_key_send = key_start;
-    let mut change_logged = false;
-    let mut key_attempts = 0u32;
-    let mut mutex_logged = false;
-    let failure = loop {
-        if is_cancelled(state, cancellation_ticket) {
-            mutex_task.abort();
-            return cancel_with_cleanup(
-                config,
-                &context,
-                account_id,
-                preserved_default_mod_args.as_deref(),
-            )
-            .await;
-        }
-        if let Err(error) = game.check_running(state.multi_instance().instances()) {
-            break Some(error.to_owned());
-        }
-        let changed = match monitor.changed() {
-            Ok(changed) => changed,
-            Err(error) => break Some(error),
-        };
-        if changed && !change_logged {
-            emit("connect", "ok", "WEB_TOKEN 已完成两次变化，停止登录按键");
-            change_logged = true;
-        }
-        if mutex_state.is_closed() && !mutex_logged {
-            emit("mutex", "ok", "互斥句柄已清除");
-            mutex_logged = true;
-        }
-        if launch_login_is_ready(changed, mutex_state.is_closed()) {
-            break None;
-        }
-        if start.elapsed() >= std::time::Duration::from_secs(60) {
-            break Some(format!(
-                "等待登录与互斥清除超时：WEB_TOKEN 已变化 {}/2 次；互斥句柄 {}；已停止队列",
-                monitor.change_count().unwrap_or_default(),
-                mutex_state.diagnostics()
-            ));
-        }
-        let now = std::time::Instant::now();
-        if !changed && now >= next_key_send && now < key_deadline {
-            let sent = crate::infrastructure::system::send_keys_to_window(d2r_pid);
-            key_attempts += 1;
-            if key_attempts == 1 || key_attempts.is_multiple_of(10) {
-                emit("connect", "running", &format!("持续发送登录按键：第 {key_attempts} 次，结果 {sent:?}，WEB_TOKEN 已变化 {}/2 次", monitor.change_count().unwrap_or_default()));
-            }
-            next_key_send = now + std::time::Duration::from_millis(500);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    };
+    let readiness = wait_for_game_login(
+        state,
+        cancellation_ticket,
+        &game,
+        monitor,
+        &mutex_state,
+        d2r_started_at,
+        emit,
+    )
+    .await;
     mutex_task.abort();
-    if let Some(error) = failure {
+    if is_cancelled(state, cancellation_ticket) {
+        return cancel_with_cleanup(
+            config,
+            &context,
+            account_id,
+            preserved_default_mod_args.as_deref(),
+        )
+        .await;
+    }
+    if let Err(error) = readiness {
         emit("done", "error", &error);
         return LaunchResult {
             account_id: account_id.to_string(),
@@ -3324,6 +3289,74 @@ fn prepare_token_login(
     ))
 }
 
+async fn wait_for_game_login(
+    state: &SharedState,
+    cancellation_ticket: CancellationTicket,
+    game: &LaunchedAccountGame<'_>,
+    monitor: &WebTokenChangeMonitor,
+    mutex_state: &MutexRemovalState,
+    d2r_started_at: std::time::Instant,
+    emit: impl Fn(&str, &str, &str),
+) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    let key_start = d2r_started_at + std::time::Duration::from_secs(2);
+    let key_deadline = key_start + LOGIN_KEY_SEND_WINDOW;
+    let mut next_key_send = key_start;
+    let mut change_logged = false;
+    let mut key_attempts = 0u32;
+    let mut mutex_logged = false;
+    let mut tcp_seen = false;
+    let mut next_tcp_sample = start;
+    loop {
+        if is_cancelled(state, cancellation_ticket) {
+            return Err("启动已取消".into());
+        }
+        if let Err(error) = game.check_running(state.multi_instance().instances()) {
+            return Err(error.to_owned());
+        }
+        if !tcp_seen && std::time::Instant::now() >= next_tcp_sample {
+            tcp_seen = crate::infrastructure::game_tcp::check_game_connected(game.pid);
+            next_tcp_sample = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            if tcp_seen {
+                emit("connect", "running", "当前游戏 PID 已建立 TCP 1119 连接");
+            }
+        }
+        let changed = monitor.changed()?;
+        if changed && !change_logged {
+            emit(
+                "connect",
+                "ok",
+                "WEB_TOKEN 已达到登录变化次数，停止登录按键",
+            );
+            change_logged = true;
+        }
+        if mutex_state.is_closed() && !mutex_logged {
+            emit("mutex", "ok", "互斥句柄已清除");
+            mutex_logged = true;
+        }
+        if launch_login_is_ready(changed, mutex_state.is_closed()) {
+            return Ok(());
+        }
+        if start.elapsed() >= std::time::Duration::from_secs(60) {
+            return Err(format!(
+                "等待登录与互斥清除超时：WEB_TOKEN 已变化 {}/{} 次；互斥句柄 {}；TCP 1119 {}；已停止队列",
+                monitor.change_count().unwrap_or_default(), monitor.required_changes(),
+                mutex_state.diagnostics(), if tcp_seen {"已观测"} else {"未观测"}
+            ));
+        }
+        let now = std::time::Instant::now();
+        if !changed && now >= next_key_send && now < key_deadline {
+            let sent = crate::infrastructure::system::send_keys_to_window(game.pid);
+            key_attempts += 1;
+            if key_attempts == 1 || key_attempts.is_multiple_of(10) {
+                emit("connect", "running", &format!("持续发送登录按键：第 {key_attempts} 次，结果 {sent:?}，WEB_TOKEN 已变化 {}/{} 次", monitor.change_count().unwrap_or_default(), monitor.required_changes()));
+            }
+            next_key_send = now + std::time::Duration::from_millis(500);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 async fn launch_game_client(
     app: &tauri::AppHandle,
     config: &GlobalConfig,
@@ -3385,7 +3418,6 @@ async fn launch_game_client(
         Err(error) => return account_path_error(account_id, AppError::ConfigReadError(error)),
     };
     let mut steam_marker = None;
-    let mut steam_client = None;
     let token_change_monitor = if context.auth_mode == AuthMode::Steam {
         let login = meta.steam_login.as_deref().unwrap_or_default();
         emit(
@@ -3403,18 +3435,27 @@ async fn launch_game_client(
             Ok(value) => value,
             Err(error) => return account_path_error(account_id, error),
         };
-        match crate::infrastructure::steam::launch(
+        let client = match crate::infrastructure::steam::login_client(
             &config.steam_path,
             login,
             &password,
-            &steam_args,
-            &marker,
             || is_cancelled(state, cancellation_ticket),
         )
         .await
         {
-            Ok(client) => steam_client = Some(client),
+            Ok(client) => client,
             Err(error) => return account_path_error(account_id, error),
+        };
+        let monitor =
+            match WebTokenChangeMonitor::capture(&context.token_registry_path(), account_id, 2) {
+                Ok(monitor) => monitor,
+                Err(error) => return account_path_error(account_id, error),
+            };
+        if is_cancelled(state, cancellation_ticket) {
+            return cancelled();
+        }
+        if let Err(error) = client.start_game(&steam_args, &marker) {
+            return account_path_error(account_id, error);
         }
         steam_marker = Some(marker);
         emit(
@@ -3422,7 +3463,7 @@ async fn launch_game_client(
             "running",
             "已确认 Steam 账号，正在启动暗黑 II 重制版",
         );
-        None
+        monitor
     } else {
         let monitor = match prepare_token_login(context, meta) {
             Ok(monitor) => monitor,
@@ -3439,7 +3480,7 @@ async fn launch_game_client(
         {
             return account_path_error(account_id, error.into());
         }
-        Some(monitor)
+        monitor
     };
 
     // 5. 等待进程
@@ -3650,69 +3691,23 @@ async fn launch_game_client(
         mutex_state.clone(),
     );
 
-    if token_change_monitor.is_some() {
-        emit(
-            "connect",
-            "running",
-            "等待 WEB_TOKEN 相对启动基线发生变化...",
-        );
-    }
+    emit("connect", "running", "等待游戏登录信号");
     emit("mutex", "running", "后台清除互斥句柄中（必须成功）...");
-    let start = std::time::Instant::now();
-    let key_start = d2r_started_at + std::time::Duration::from_secs(2);
-    let key_deadline = key_start + LOGIN_KEY_SEND_WINDOW;
-    let mut next_key_send = key_start;
-    let mut change_logged = false;
-    let mut mutex_logged = false;
-    let failure = loop {
-        if is_cancelled(state, cancellation_ticket) {
-            mutex_task.abort();
-            return cancelled();
-        }
-        if let Err(error) = game.check_running(state.multi_instance().instances()) {
-            break Some(error.to_owned());
-        }
-        let changed = match token_change_monitor
-            .as_ref()
-            .map(WebTokenChangeMonitor::changed)
-            .transpose()
-        {
-            Ok(value) => value.unwrap_or(true),
-            Err(error) => break Some(error),
-        };
-        if changed && !change_logged && token_change_monitor.is_some() {
-            emit("connect", "ok", "WEB_TOKEN 已变化，停止跳过动画按键");
-            change_logged = true;
-        }
-        if mutex_state.is_closed() && !mutex_logged {
-            emit("mutex", "ok", "互斥句柄已清除");
-            mutex_logged = true;
-        }
-        if launch_login_is_ready(changed, mutex_state.is_closed()) {
-            break None;
-        }
-        if start.elapsed() >= std::time::Duration::from_secs(60) {
-            if token_change_monitor.is_none() {
-                break Some(format!(
-                    "Steam 游戏已启动，等待互斥清除超时：{}",
-                    mutex_state.diagnostics()
-                ));
-            }
-            break Some(format!(
-                "等待登录与互斥清除超时：WEB_TOKEN {}；互斥句柄 {}；已停止队列",
-                if changed { "已变化" } else { "未变化" },
-                mutex_state.diagnostics()
-            ));
-        }
-        let now = std::time::Instant::now();
-        if !changed && now >= next_key_send && now < key_deadline {
-            let _ = crate::infrastructure::system::send_keys_to_window(d2r_pid);
-            next_key_send = now + std::time::Duration::from_millis(500);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    };
+    let readiness = wait_for_game_login(
+        state,
+        cancellation_ticket,
+        &game,
+        &token_change_monitor,
+        &mutex_state,
+        d2r_started_at,
+        emit,
+    )
+    .await;
     mutex_task.abort();
-    if let Some(error) = failure {
+    if is_cancelled(state, cancellation_ticket) {
+        return cancelled();
+    }
+    if let Err(error) = readiness {
         emit("done", "error", &error);
         return LaunchResult {
             account_id: account_id.to_string(),
@@ -3723,29 +3718,6 @@ async fn launch_game_client(
         };
     }
 
-    if let Some(client) = steam_client {
-        if is_cancelled(state, cancellation_ticket) {
-            return cancelled();
-        }
-        emit(
-            "connect",
-            "running",
-            "已确认游戏实例，正在结束本次 Steam 客户端",
-        );
-        if let Err(error) = client.stop().await {
-            return account_path_error(account_id, error);
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        if game
-            .check_running(state.multi_instance().instances())
-            .is_err()
-        {
-            return account_path_error(
-                account_id,
-                AppError::Unknown("Steam 退出后游戏已结束，已停止队列".into()),
-            );
-        }
-    }
     game.finish(
         state,
         cancellation_ticket,

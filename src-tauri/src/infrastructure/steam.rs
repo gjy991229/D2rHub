@@ -137,16 +137,9 @@ fn active_session() -> Option<(u32, u32)> {
     ))
 }
 
-fn steam_process<'a>(sys: &'a System, exe: &Path) -> Option<&'a sysinfo::Process> {
-    sys.processes().values().find(|p| {
-        p.name().eq_ignore_ascii_case("steam.exe")
-            && p.exe()
-                .is_some_and(|path| super::system::executable_paths_match(path, exe))
-    })
-}
-
 pub(crate) struct SteamClient {
-    pid: sysinfo::Pid,
+    root: PathBuf,
+    pid: u32,
     user: u32,
     guard: super::system::LaunchProcessGuard,
 }
@@ -160,43 +153,34 @@ impl SteamClient {
         }
         let guard = super::system::LaunchProcessGuard::capture(pid, exe)?;
         Some(Self {
-            pid: sysinfo::Pid::from_u32(pid),
+            root: root.to_owned(),
+            pid,
             user,
             guard,
         })
     }
 
-    pub(crate) async fn stop(self) -> Result<(), AppError> {
-        if self.guard.has_exited() {
-            return Ok(());
+    pub(crate) fn start_game(&self, args: &[String], marker: &str) -> Result<(), AppError> {
+        if !self.guard.is_running() || active_session() != Some((self.pid, self.user)) {
+            return Err(AppError::Unknown("Steam 活动账号已变化，已停止队列".into()));
         }
-        let mut sys = System::new();
-        sys.refresh_processes(ProcessesToUpdate::Some(&[self.pid]));
-        if active_session() != Some((self.pid.as_u32(), self.user)) || !self.guard.is_running() {
-            return Err(AppError::Unknown("Steam 活动会话已变更，已停止队列".into()));
-        }
-        if !sys.process(self.pid).is_some_and(|p| p.kill()) {
-            return Err(AppError::Unknown("结束本次 Steam 客户端失败".into()));
-        }
-        let started = Instant::now();
-        while !self.guard.has_exited() {
-            if started.elapsed() > Duration::from_secs(15) {
-                return Err(AppError::Unknown("等待 Steam 退出超时".into()));
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        Command::new(self.root.join("steam.exe"))
+            .current_dir(&self.root)
+            .arg("-applaunch")
+            .arg(APP_ID.to_string())
+            .args(args)
+            .arg(marker)
+            .spawn()?;
         Ok(())
     }
 }
 
 /// Keep the client's own login flow (including Steam Guard). Dispatch the game
 /// only after ActiveProcess identifies the selected account and the live client.
-pub(crate) async fn launch(
+pub(crate) async fn login_client(
     configured: &str,
     login: &str,
     password: &str,
-    args: &[String],
-    marker: &str,
     cancelled: impl Fn() -> bool,
 ) -> Result<SteamClient, AppError> {
     let steam = installation(configured)?;
@@ -219,33 +203,8 @@ pub(crate) async fn launch(
             ));
         }
     }
-    if let Some(previous) = steam_process(&sys, &exe) {
-        // Stop only the verified client process. Its already-launched D2R
-        // processes stay under the existing instance registry's ownership.
-        if active_session().map(|(pid, _)| pid) != Some(previous.pid().as_u32()) {
-            return Err(AppError::ConfigReadError(
-                "Steam 正在启动或存在其他会话，请等待当前客户端就绪后重试".into(),
-            ));
-        }
-        if !previous.kill() {
-            return Err(AppError::Unknown(
-                "无法结束原 Steam 客户端以切换账号".into(),
-            ));
-        }
-        let start = Instant::now();
-        loop {
-            if cancelled() {
-                return Err(AppError::LaunchCancelled);
-            }
-            sys.refresh_processes(ProcessesToUpdate::All);
-            if steam_process(&sys, &exe).is_none() {
-                break;
-            }
-            if start.elapsed() > Duration::from_secs(15) {
-                return Err(AppError::Unknown("等待 Steam 客户端退出超时".into()));
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
+    if let Some(client) = SteamClient::for_login(root, &exe, login) {
+        return Ok(client);
     }
     Command::new(&exe)
         .current_dir(root)
@@ -261,8 +220,7 @@ pub(crate) async fn launch(
         }
         if start.elapsed() > Duration::from_secs(180) {
             return Err(AppError::Unknown(
-                "未检测到目标 Steam 账号登录，请在 Steam 中完成登录与 Steam Guard 验证后重试"
-                    .into(),
+                "Steam 未切换到目标账号或尚未完成 Steam Guard；已停止队列并保留当前客户端".into(),
             ));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -270,13 +228,6 @@ pub(crate) async fn launch(
     if cancelled() {
         return Err(AppError::LaunchCancelled);
     }
-    Command::new(exe)
-        .current_dir(root)
-        .arg("-applaunch")
-        .arg(APP_ID.to_string())
-        .args(args)
-        .arg(marker)
-        .spawn()?;
     Ok(client)
 }
 
