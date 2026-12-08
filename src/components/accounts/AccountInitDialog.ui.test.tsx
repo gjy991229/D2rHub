@@ -75,7 +75,10 @@ it("adds a remembered Steam account without requesting a Hub password or a confi
     ? { accounts: ["alpha", "bravo"], game_directory: "D:/SteamLibrary/D2R" } : undefined);
   mocks.createAccount.mockResolvedValue("steam-id");
   const { onDone } = mount();
-  fireEvent.click(screen.getByRole("button", { name: "从 Steam 添加账号" }));
+  expect(screen.queryByRole("radio", { name: /Steam/ })).toBeNull();
+  await enterAuthentication(userEvent.setup(), "BoHub");
+  fireEvent.click(screen.getByRole("radio", { name: /Steam/ }));
+  fireEvent.click(screen.getByRole("button", { name: "连接 Steam" }));
   const steamPath = "D:/Custom Steam/steam.exe";
   fireEvent.change(screen.getByRole("textbox", { name: "Steam 路径" }), { target: { value: steamPath } });
   await screen.findByRole("option", { name: "bravo" });
@@ -84,7 +87,7 @@ it("adds a remembered Steam account without requesting a Hub password or a confi
   fireEvent.click(screen.getByRole("button", { name: "添加账号" }));
   await waitFor(() => expect(onDone).toHaveBeenCalledWith("steam-id"));
   expect(mocks.patch).toHaveBeenCalledWith({ steam_path: steamPath });
-  expect(mocks.createAccount).toHaveBeenCalledWith("bravo", "steam", "KR", undefined, undefined, undefined, false, "bravo");
+  expect(mocks.createAccount).toHaveBeenCalledWith("BoHub", "steam", "KR", undefined, "zhTW", "zhTW", false, "bravo");
 });
 
 describe("account creation wizard", () => {
@@ -117,11 +120,11 @@ describe("account creation wizard", () => {
     expect(openUrl).toHaveBeenCalledWith(expect.stringContaining("kr.battle.net"));
   });
 
-  it("disables unavailable client regions and Battle.net authentication without its executable", async () => {
+  it("keeps international regions available for Steam when Battle.net paths are missing", async () => {
     mocks.config = { ...mocks.config, global_game_path: "", cn_battle_net_path: "" };
     mount();
     for (const name of [/亚洲/, /美洲/, /欧洲/]) {
-      expect((screen.getByRole("radio", { name }) as HTMLInputElement).disabled).toBe(true);
+      expect((screen.getByRole("radio", { name }) as HTMLInputElement).disabled).toBe(false);
     }
     expect((screen.getByRole("radio", { name: /国服/ }) as HTMLInputElement).disabled).toBe(true);
     expect(mocks.createAccount).not.toHaveBeenCalled();

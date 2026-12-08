@@ -79,6 +79,7 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
   const [completedSteps, setCompletedSteps] = useState<Set<InitStep>>(new Set());
   const [accountId, setAccountId] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  const [steamSelected, setSteamSelected] = useState(false);
   const [addingSteam, setAddingSteam] = useState(false);
   const [nickname, setNickname] = useState("");
   const [authMode, setAuthMode] = useState<"bnet" | "token">("token");
@@ -136,6 +137,7 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
     if (open && (!wizardOpenRef.current || wizardTargetRef.current !== target)) {
       wizardSessionRef.current += 1;
       finishedSessionRef.current = null;
+      setSteamSelected(false);
       setAddingSteam(false);
       const previousReceipt = loginReceiptRef.current;
       loginReceiptRef.current = null;
@@ -181,7 +183,7 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
         accountIdRef.current = "";
         setNickname("");
         setAuthMode("token");
-        const initialRegion = firstConfiguredRegion(config, "token") || "CN";
+        const initialRegion = firstConfiguredRegion(config, "token") || "KR";
         setRegion(initialRegion);
         setToken("");
         const initialLocale = initialRegion === "CN" ? "zhCN" : initialRegion === "KR" ? "zhTW" : "enUS";
@@ -424,10 +426,11 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
 
   const tokenStepNickNext = () => {
     if (!nickname.trim()) { setError(copy.requiredNickname); nicknameRef.current?.focus(); return; }
-    if (!hasConfiguredPathsForRegion(config, region, "token")) {
+    if (!tokenAvailable && !steamAvailable) {
       setError(copy.pathError);
       return;
     }
+    setSteamSelected(steamAvailable && (!tokenAvailable || steamSelected));
     if (region !== "CN") setAuthMode("token");
     setError(null);
     if (regionSelectionPending.current && (updateAccount || reinitializeAccount?.auth_mode === "token")) {
@@ -439,6 +442,7 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
   };
 
   const tokenStepAuthNext = async () => {
+    if (steamAvailable && steamSelected) { setAddingSteam(true); return; }
     if (authMode === "bnet") {
       if (region !== "CN") {
         setError(copy.cnOnly);
@@ -616,9 +620,11 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
   };
 
   const existingAccount = updateAccount || reinitializeAccount;
+  const tokenAvailable = hasConfiguredPathsForRegion(config, region, "token");
+  const steamAvailable = !existingAccount && region !== "CN";
   const bnetRunning = nicknameLocked && authMode === "bnet";
   const connecting = tokenWizard === "token_guide" || tokenWizard === "token_paste";
-  const stage = bnetRunning || connecting ? 2 : tokenWizard === "token_auth" ? 1 : 0;
+  const stage = addingSteam || bnetRunning || connecting ? 2 : tokenWizard === "token_auth" ? 1 : 0;
   const busy = tokenAccountCreating || tokenSubmitting;
   const regions = [
     { value: "CN", label: copy.cn, edition: copy.cnEdition },
@@ -629,8 +635,21 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
   const regionLabel = regions.find(item => item.value === region)?.label || region;
   const locales = [{ value: "zhCN", label: "简体中文" }, { value: "zhTW", label: "繁體中文" }, { value: "enUS", label: "English" }];
 
+  const header = <>
+        {!existingAccount && <ol className="account-init-steps" aria-label={copy.progress}>
+          {copy.steps.map((label, index) => <li key={label} data-state={index < stage ? "complete" : index === stage ? "active" : "pending"} aria-current={index === stage ? "step" : undefined}>
+            <span className="account-init-step-number">{index < stage ? <Check size={13} /> : index + 1}</span><span>{label}</span>
+          </li>)}
+        </ol>}
+        {stage > 0 && <div className="account-init-summary"><span className="account-init-avatar"><UserRound size={17} /></span><strong>{nickname}</strong><span className="account-init-summary-region"><Globe2 size={13} />{regionLabel}</span></div>}
+        {!bnetRunning && <header className="account-init-heading">
+          <h3 ref={headingRef} tabIndex={-1}>{stage === 0 ? copy.profileTitle : stage === 1 ? copy.authTitle : copy.connectTitle}</h3>
+          <p>{stage === 0 ? copy.profileDescription : stage === 1 ? copy.authDescription : addingSteam ? (en ? "Choose a remembered Steam login." : "选择 Steam 已记住的账号。") : copy.connectDescription}</p>
+        </header>}
+  </>;
+
   if (open && addingSteam && !existingAccount) {
-    return <SteamAccountDialog en={en} initialAlias={nickname} initialRegion={region} onBack={() => setAddingSteam(false)} onClose={onClose} onDone={onDone} />;
+    return <SteamAccountDialog en={en} header={header} alias={nickname.trim()} region={region} language={language} voice={voicelanguage} onBack={() => setAddingSteam(false)} onClose={onClose} onDone={onDone} />;
   }
   return (
     <Modal open={open} onClose={handleClose} dismissible={!tokenSubmitting && currentStep !== "done"}
@@ -646,25 +665,13 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
           {currentStep === "done" ? <Button variant="primary" size="sm" onClick={() => finishInitialization(wizardSessionRef.current, accountId)}>{copy.done}<Check size={14} /></Button>
             : bnetRunning ? null
             : connecting ? <Button variant="primary" size="sm" loading={tokenSubmitting} disabled={!extractBattleNetToken(token)} onClick={() => void tokenStepPasteNext()}>{tokenSubmitting ? copy.saving : existingAccount ? copy.save : copy.finish}<Check size={14} /></Button>
-            : tokenWizard === "token_auth" ? <Button variant="primary" size="sm" loading={tokenAccountCreating} onClick={() => void tokenStepAuthNext()}>{tokenAccountCreating ? copy.creating : authMode === "bnet" ? copy.startBnet : copy.connect}<ArrowRight size={14} /></Button>
+            : tokenWizard === "token_auth" ? <Button variant="primary" size="sm" loading={tokenAccountCreating} onClick={() => void tokenStepAuthNext()}>{tokenAccountCreating ? copy.creating : steamSelected ? (en ? "Connect Steam" : "连接 Steam") : authMode === "bnet" ? copy.startBnet : copy.connect}<ArrowRight size={14} /></Button>
             : <Button variant="primary" size="sm" onClick={tokenStepNickNext}>{existingAccount ? copy.connect : copy.next}<ArrowRight size={14} /></Button>}
         </div>
       </div>}
     >
       <div className="account-init" data-i18n-skip="true">
-        {!existingAccount && <ol className="account-init-steps" aria-label={copy.progress}>
-          {copy.steps.map((label, index) => <li key={label} data-state={index < stage ? "complete" : index === stage ? "active" : "pending"} aria-current={index === stage ? "step" : undefined}>
-            <span className="account-init-step-number">{index < stage ? <Check size={13} /> : index + 1}</span><span>{label}</span>
-          </li>)}
-        </ol>}
-        {stage > 0 && <div className="account-init-summary"><span className="account-init-avatar"><UserRound size={17} /></span><strong>{nickname}</strong><span className="account-init-summary-region"><Globe2 size={13} />{regionLabel}</span></div>}
-        {!bnetRunning && <header className="account-init-heading">
-          <h3 ref={headingRef} tabIndex={-1}>{stage === 0 ? copy.profileTitle : stage === 1 ? copy.authTitle : copy.connectTitle}</h3>
-          <p>{stage === 0 ? copy.profileDescription : stage === 1 ? copy.authDescription : copy.connectDescription}</p>
-        </header>}
-        {(stage === 0 || stage === 1) && !existingAccount && <Button size="sm" variant="secondary" disabled={busy} onClick={() => setAddingSteam(true)}>
-          {en ? "Add a Steam account" : "从 Steam 添加账号"}
-        </Button>}
+        {header}
         {stage === 0 && <div className="account-init-profile">
           <div>
             <Input id="account-init-nickname" ref={nicknameRef} label={copy.nickname} value={nickname} readOnly={!!existingAccount} placeholder={copy.nicknamePlaceholder}
@@ -675,7 +682,7 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
           <fieldset className="account-init-fieldset">
             <legend>{copy.region}</legend><div className="account-init-regions">
               {regions.map(item => {
-                const available = hasConfiguredPathsForRegion(config, item.value, "token");
+                const available = (!existingAccount && item.value !== "CN") || hasConfiguredPathsForRegion(config, item.value, "token");
                 return <label key={item.value} className="account-init-region" data-selected={region === item.value} data-disabled={!available}>
                   <input type="radio" name="account-init-region" value={item.value} checked={region === item.value} disabled={!available} onChange={() => {
                     setRegion(item.value); setError(null);
@@ -688,7 +695,7 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
                 </label>;
               })}
             </div>
-            {!firstConfiguredRegion(config, "token") && <p className="account-init-hint text-error">{copy.noPaths}</p>}
+            {existingAccount && !firstConfiguredRegion(config, "token") && <p className="account-init-hint text-error">{copy.noPaths}</p>}
           </fieldset>
           <div className="account-init-languages">
             {[{ label: copy.language, name: "text", value: language, change: setLanguage }, { label: copy.voice, name: "voice", value: voicelanguage, change: setVoicelanguage }].map(group => <fieldset key={group.name} className="account-init-fieldset">
@@ -703,19 +710,25 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
         </div>}
         {stage === 1 && <fieldset className="account-init-auth account-init-fieldset" disabled={busy}>
           <legend className="sr-only">{copy.steps[1]}</legend>
-          <label className="account-init-auth-option" data-selected={authMode === "token"}>
-            <input type="radio" name="account-init-auth" value="token" checked={authMode === "token"} onChange={() => { setAuthMode("token"); setError(null); }} />
+          <label className="account-init-auth-option" data-disabled={!tokenAvailable} data-selected={!steamSelected && authMode === "token"}>
+            <input type="radio" name="account-init-auth" value="token" disabled={!tokenAvailable} checked={!steamSelected && authMode === "token"} onChange={() => { setSteamSelected(false); setAuthMode("token"); setError(null); }} />
             <span className="account-init-auth-icon"><KeyRound size={21} /></span>
-            <span className="account-init-auth-copy"><span className="account-init-auth-title"><strong>{copy.tokenTitle}</strong><small>{copy.recommended}</small></span><span>{copy.tokenDescription}</span></span>
-            <span className="account-init-radio">{authMode === "token" && <Check size={12} />}</span>
+            <span className="account-init-auth-copy"><span className="account-init-auth-title"><strong>{copy.tokenTitle}</strong><small>{copy.recommended}</small></span><span>{tokenAvailable ? copy.tokenDescription : copy.pathError}</span></span>
+            <span className="account-init-radio">{!steamSelected && authMode === "token" && <Check size={12} />}</span>
           </label>
+          {steamAvailable && <label className="account-init-auth-option" data-selected={steamSelected}>
+            <input type="radio" name="account-init-auth" value="steam" checked={steamSelected} onChange={() => { setSteamSelected(true); setError(null); }} />
+            <span className="account-init-auth-icon"><MonitorPlay size={21} /></span>
+            <span className="account-init-auth-copy"><strong>Steam</strong><span>{en ? "Launch using a remembered Steam login." : "使用 Steam 已记住的账号启动游戏。"}</span></span>
+            <span className="account-init-radio">{steamSelected && <Check size={12} />}</span>
+          </label>}
           {region === "CN" && <label className="account-init-auth-option" data-selected={authMode === "bnet"} data-disabled={!cnBattleNetModeAvailable}>
             <input type="radio" name="account-init-auth" value="bnet" checked={authMode === "bnet"} disabled={!cnBattleNetModeAvailable} onChange={() => { setAuthMode("bnet"); setError(null); }} />
             <span className="account-init-auth-icon"><MonitorPlay size={21} /></span>
             <span className="account-init-auth-copy"><span className="account-init-auth-title"><strong>{copy.bnetTitle}</strong><small>{copy.compatibility}</small></span><span>{cnBattleNetModeAvailable ? copy.bnetDescription : copy.bnetUnavailable}</span></span>
             <span className="account-init-radio">{authMode === "bnet" && <Check size={12} />}</span>
           </label>}
-          <p className="account-init-notice"><ShieldCheck size={16} /><span>{authMode === "bnet" ? copy.bnetHint : region !== "CN" ? copy.globalHint : copy.tokenHint}</span></p>
+          <p className="account-init-notice"><ShieldCheck size={16} /><span>{steamSelected ? (en ? "Complete Steam Guard in Steam if prompted." : "如需 Steam Guard 验证，请在 Steam 窗口完成。") : authMode === "bnet" ? copy.bnetHint : region !== "CN" ? copy.globalHint : copy.tokenHint}</span></p>
         </fieldset>}
         {!bnetRunning && connecting && <div className="account-init-connect">
           <section className="account-init-login">

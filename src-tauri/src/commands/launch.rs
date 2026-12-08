@@ -3393,14 +3393,7 @@ async fn launch_game_client(
             "等待目标 Steam 账号登录；如有提示，请在 Steam 窗口完成验证",
         );
         let marker = format!("--d2rhub-instance-{}", uuid::Uuid::new_v4());
-        let mut steam_args = vec![
-            "-address".into(),
-            format!(
-                "{}.actual.battle.net",
-                context.region.registry_region.to_ascii_lowercase()
-            ),
-        ];
-        steam_args.extend(args);
+        let steam_args = steam_game_arguments(context.region.registry_region, args);
         if let Err(error) = crate::infrastructure::steam::launch(
             &config.steam_path,
             login,
@@ -3736,6 +3729,19 @@ async fn launch_game_client(
 // ── 工具函数 ──
 
 // Compatibility path for existing command consumers.
+fn steam_game_arguments(region: &str, mut args: Vec<String>) -> Vec<String> {
+    if !args.iter().any(|arg| arg.eq_ignore_ascii_case("-address")) {
+        args.splice(
+            0..0,
+            [
+                "-address".into(),
+                format!("{}.actual.battle.net", region.to_ascii_lowercase()),
+            ],
+        );
+    }
+    args
+}
+
 pub(crate) use crate::domain::mod_arguments::parse_windows_command_line;
 
 /// 解码 .reg 注册表文件内容为 String。
@@ -3776,6 +3782,21 @@ mod tests {
     use crate::domain::config::GlobalConfig;
     use crate::launch_context::ContextPurpose;
     use crate::state::{AccountLifecycleLease, AppState};
+
+    #[test]
+    fn steam_forwards_bohub_arguments_with_one_region_address() {
+        let mods = "-mod BoHub -txt -assettestmode 1";
+        let expected =
+            parse_windows_command_line(&format!("-address kr.actual.battle.net {mods}")).unwrap();
+        assert_eq!(
+            super::steam_game_arguments("KR", parse_windows_command_line(mods).unwrap()),
+            expected
+        );
+        assert_eq!(
+            super::steam_game_arguments("EU", expected.clone()),
+            expected
+        );
+    }
 
     #[test]
     fn battle_net_game_uses_new_pid_and_actual_path_even_when_directory_differs() {
