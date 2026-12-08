@@ -30,5 +30,6 @@ export interface ResourceFeedback {
   assetId: string | null;
   error?: string;
   installedPath?: string;
+  backupPath?: string | null;
   installAfterTaskId?: number;
 }

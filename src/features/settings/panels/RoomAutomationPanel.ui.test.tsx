@@ -11,6 +11,7 @@ import type {
   RoomAutomationWorkflowStatus,
 } from "../../roomAutomation/types";
 import { RoomAutomationPanel } from "./RoomAutomationPanel";
+import * as toast from "../../../components/ui/Toast";
 import type { ModCapsulePool } from "../../../store/types";
 
 const { invokeCommand } = vi.hoisted(() => ({
@@ -136,6 +137,14 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ readText: vi.fn(), writ
 afterEach(cleanup);
 
 describe("RoomAutomationPanel", () => {
+  it("opens background tasks from the workflow error indicator", async () => {
+    const { gateway } = makeGateway({ ...idleStatus, phase: "error", task_id: 9, last_error: "主号窗口已关闭" });
+    const onOpenTasks = vi.fn();
+    render(<RoomAutomationPanel accounts={accounts} gateway={gateway} onOpenTasks={onOpenTasks} />);
+    fireEvent.click(await screen.findByRole("button", { name: "需要处理，查看后台任务" }));
+    expect(onOpenTasks).toHaveBeenCalledOnce();
+  });
+
   it("links to maintenance instead of repairing from the unavailable screen", async () => {
     const { gateway } = makeGateway();
     vi.mocked(gateway.startSync).mockRejectedValueOnce("invalid JSON");
@@ -241,6 +250,7 @@ describe("RoomAutomationPanel", () => {
   });
 
   it("keeps a stale save conflict sticky until an explicit reload", async () => {
+    const notify = vi.spyOn(toast, "showToast");
     const { gateway, saveConfig } = makeGateway();
     saveConfig.mockRejectedValueOnce(new Error("stale generation"));
     const user = userEvent.setup();
@@ -251,8 +261,11 @@ describe("RoomAutomationPanel", () => {
     await user.type(prefix, "local-");
 
     expect(await screen.findByText(/Settings changed elsewhere/)).toBeTruthy();
+    expect(notify).toHaveBeenCalledWith("error", expect.stringContaining("stale generation"));
     await user.type(prefix, "again");
     expect(screen.getByText(/Settings changed elsewhere/)).toBeTruthy();
+    expect(notify).toHaveBeenCalledTimes(1);
+    notify.mockRestore();
 
     await user.click(screen.getByRole("button", { name: "Reload" }));
     await waitFor(() => expect(screen.queryByText(/Settings changed elsewhere/)).toBeNull());

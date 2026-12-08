@@ -456,6 +456,7 @@ fn export_plaintext_token(account: &mut AccountMeta) -> Result<Option<String>, A
             }
             Ok(Some(plaintext))
         }
+        Ok(AuthMode::Steam) => Ok(None),
         Ok(AuthMode::BattleNet) => {
             if protected_hex.is_some() {
                 return Err(AppError::ConfigReadError(format!(
@@ -484,6 +485,24 @@ fn prepare_imported_credentials(
     warnings: &mut Vec<String>,
 ) -> Result<bool, AppError> {
     match AuthMode::parse(meta.auth_mode.as_deref()) {
+        Ok(AuthMode::Steam) => {
+            if plaintext_token.is_some()
+                || meta
+                    .steam_login
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                return Err(AppError::ConfigReadError(
+                    "Steam 导入账号缺少登录名或包含意外的 Token".into(),
+                ));
+            }
+            meta.initialized = true;
+            warnings.push(format!(
+                "{}：启动前请在本机 Steam 登录并记住该账号",
+                meta.display_name
+            ));
+            Ok(false)
+        }
         Ok(AuthMode::Token) => {
             let Some(mut plaintext) = plaintext_token else {
                 meta.token = None;

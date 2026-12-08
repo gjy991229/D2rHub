@@ -135,12 +135,28 @@ describe("independent launch scheme drafts", () => {
     expect(mutatingCalls()).toEqual([]);
   });
 
-  it("requires explicit editing for an old scheme without assigning global module settings", async () => {
+  it("launches a legacy scheme by identity without editing it or assigning module settings", async () => {
     const { result } = renderHook(() => useLaunchGroupController());
     await act(async () => result.current.launch({ ...scheme, environment: null }));
-    expect(useLaunch.getState().startSavedScheme).not.toHaveBeenCalled();
-    expect(result.current.draft?.environment.room.follower_account_ids).toEqual([]);
+    expect(useLaunch.getState().startSavedScheme).toHaveBeenCalledExactlyOnceWith("one", 4);
+    expect(result.current.draft).toBeNull();
     expect(mutatingCalls()).toEqual([]);
+  });
+
+  it("can save an account scheme when its Settings.json is unavailable", async () => {
+    vi.mocked(invokeCommand).mockImplementation(async cmd => {
+      if (cmd === "get_launch_scheme_defaults") return structuredClone(environment) as never;
+      if (cmd === "get_account_settings") throw new Error("Settings.json missing");
+      return undefined as never;
+    });
+    const { result } = renderHook(() => useLaunchGroupController());
+    await act(async () => result.current.create());
+    act(() => result.current.toggleAccount("a"));
+    await waitFor(() => expect(result.current.draft?.members[0].snapshot).toBeTruthy());
+    await act(async () => result.current.saveDraft());
+    expect(invokeCommand).toHaveBeenCalledWith("save_launch_scheme", expect.objectContaining({
+      scheme: expect.objectContaining({ members: [expect.objectContaining({ account_id: "a", graphics_configured: false, resolution: null, fps: null })] }),
+    }));
   });
 
   it("clears role references when removing an account without touching public settings", async () => {

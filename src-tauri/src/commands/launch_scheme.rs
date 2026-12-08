@@ -1,5 +1,8 @@
 //! Scheme writes are explicit. Launch projects a copy into the working module
 //! settings; those modules have no path back to the saved recipe.
+use crate::application::multi_instance::{
+    LaunchAccountEntry, LaunchAccountOverrides, LaunchBatchPlan,
+};
 use crate::{
     commands::{account::AccountManager, global_config::mutate_loaded_global_config},
     domain::{
@@ -10,6 +13,17 @@ use crate::{
     state::SharedState,
 };
 use tauri::Manager;
+
+pub(super) enum PreparedScheme {
+    Defaults {
+        account_ids: Vec<String>,
+        reason: String,
+    },
+    Saved {
+        entries: Vec<LaunchAccountEntry>,
+        session_id: String,
+    },
+}
 
 #[tauri::command]
 pub(crate) fn save_launch_scheme(
@@ -49,16 +63,9 @@ pub(crate) fn save_launch_scheme(
             .snapshot
             .as_mut()
             .ok_or_else(|| AppError::ConfigWriteError("请等待账号设置加载完成".into()))?;
-        if !member.graphics_configured {
-            return Err(AppError::ConfigWriteError("账号游戏设置不完整".into()));
-        }
         // Installation/identity migration belongs to account management.
-        let current_region = crate::launch_context::LaunchContext::for_account(
-            &config,
-            &account,
-            crate::launch_context::ContextPurpose::Settings,
-        )?
-        .game_region;
+        let current_region =
+            crate::launch_context::resolve_account_region(&config, account.region.as_deref())?;
         let saved_region = snapshot
             .region
             .as_deref()
@@ -68,10 +75,10 @@ pub(crate) fn save_launch_scheme(
         snapshot.region = Some(saved_region.canonical().into());
         if saved_region != current_region
             && crate::domain::account::AuthMode::parse(account.auth_mode.as_deref())?
-                != crate::domain::account::AuthMode::Token
+                == crate::domain::account::AuthMode::BattleNet
         {
             return Err(AppError::ConfigWriteError(
-                "只有 Token 账号支持在方案中独立选择国际服区服".into(),
+                "只有 Token 和 Steam 账号支持在方案中独立选择国际服区服".into(),
             ));
         }
         if saved_region.edition() != current_region.edition() {
@@ -164,17 +171,13 @@ pub(crate) fn get_launch_scheme_defaults(
 
 /// Read-only preflight and the durable working-copy commit happen under one
 /// launch admission lease. No frontend supplied entries are trusted here.
-pub(crate) fn prepare_scheme_launch(
+pub(super) fn prepare_scheme_launch(
     app: &tauri::AppHandle,
     state: &tauri::State<'_, SharedState>,
     id: &str,
     revision: u64,
     requested: Option<&[String]>,
-) -> Result<Vec<crate::application::multi_instance::LaunchAccountEntry>, AppError> {
-    let _activation = state
-        .runtime_activation_lock
-        .try_lock()
-        .ok_or_else(|| AppError::ConfigReadError("模块配置操作进行中，请稍后重试".into()))?;
+) -> Result<PreparedScheme, AppError> {
     let config = state
         .configuration()
         .snapshot()
@@ -185,10 +188,51 @@ pub(crate) fn prepare_scheme_launch(
         .find(|scheme| scheme.id == id && scheme.revision == revision)
         .cloned()
         .ok_or_else(|| AppError::ConfigReadError("方案已修改，请刷新后再启动".into()))?;
-    let environment = scheme.environment.as_ref().ok_or_else(|| {
-        AppError::ConfigReadError("旧方案需要先编辑并保存，以明确跟房、识别和布局配置".into())
-    })?;
-    environment.validate(&scheme, &config)?;
+    let account_ids = selected_members(&scheme, requested)?;
+    if requested.is_none() && account_ids.len() != scheme.account_ids.len() {
+        super::launch::launch_warning(
+            app,
+            &account_ids[0],
+            "scheme",
+            "已跳过无效或重复的方案成员，继续启动其余账号",
+        );
+    }
+    let defaults = |reason: String| {
+        Ok(PreparedScheme::Defaults {
+            account_ids: account_ids.clone(),
+            reason,
+        })
+    };
+    let Some(_activation) = state.runtime_activation_lock.try_lock() else {
+        return defaults("模块配置正在更新".into());
+    };
+    if state
+        .scheme_recovery_pending
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return defaults("上次方案未完成恢复".into());
+    }
+    let Some(mut environment) = scheme.environment.clone() else {
+        return defaults("旧方案未保存运行配置".into());
+    };
+    if let Some(id) = &environment.layout_id {
+        if !config
+            .window_layouts
+            .iter()
+            .any(|layout| &layout.id == id && layout.validate().is_ok())
+        {
+            crate::commands::launch::launch_warning(
+                app,
+                &account_ids[0],
+                "layout",
+                "方案布局不可用，已跳过布局并保留其他启动设置",
+            );
+            environment.layout_id = None;
+        }
+    }
+    if let Err(error) = environment.validate(&scheme, &config) {
+        return defaults(error.to_string());
+    }
     let manager = room_manager(app);
     if manager.is_none()
         && config
@@ -196,15 +240,13 @@ pub(crate) fn prepare_scheme_launch(
         && (!environment.room.primary_account_id.is_empty()
             || !environment.room.follower_account_ids.is_empty())
     {
-        return Err(AppError::ConfigReadError(
-            "无法读取公共跟房设置，请检查自动跟房模块".into(),
-        ));
+        return defaults("自动跟房模块暂不可用".into());
     }
     if manager
         .as_ref()
         .is_some_and(|manager| manager.get_status().running)
     {
-        return Err(AppError::ConfigReadError("请先结束当前跟房任务".into()));
+        return defaults("当前跟房任务正在运行".into());
     }
     let previous_room = manager.as_ref().map(|manager| manager.get_config());
     let resolved_room = previous_room
@@ -216,29 +258,25 @@ pub(crate) fn prepare_scheme_launch(
         })
         .map(|snapshot| environment.room.project(&snapshot.config));
     if let Some(room) = &resolved_room {
-        room.validate(std::iter::empty::<&str>())
-            .map_err(|error| AppError::ConfigReadError(error.to_string()))?;
-    }
-    let mut projected = environment.project(&config)?;
-    let mut members = scheme.members.clone();
-    if let Some(ids) = requested {
-        members.retain(|member| ids.contains(&member.account_id));
-        if members.is_empty() || members.len() != ids.len() {
-            return Err(AppError::ConfigReadError("请选择方案内的账号".into()));
+        if let Err(error) = room.validate(std::iter::empty::<&str>()) {
+            return defaults(error.to_string());
         }
     }
+    let mut members = scheme.members.clone();
+    members.retain(|member| account_ids.contains(&member.account_id));
+    if members.len() != account_ids.len() {
+        return defaults("方案的成员列表不完整".into());
+    }
     for member in &mut members {
-        let snapshot = member
-            .snapshot
-            .as_mut()
-            .ok_or_else(|| AppError::ConfigReadError("方案缺少账号配置，请重新编辑保存".into()))?;
-        if snapshot.game_settings.is_empty() {
-            snapshot.game_settings = crate::commands::settings::account_default_settings(
-                state.inner(),
-                &member.account_id,
-            )?
-            .into_iter()
-            .collect();
+        if let Some(snapshot) = member.snapshot.as_mut() {
+            if member.graphics_configured && snapshot.game_settings.is_empty() {
+                if let Ok(settings) = crate::commands::settings::account_default_settings(
+                    state.inner(),
+                    &member.account_id,
+                ) {
+                    snapshot.game_settings = settings.into_iter().collect();
+                }
+            }
         }
     }
     let session = LaunchSession {
@@ -255,70 +293,183 @@ pub(crate) fn prepare_scheme_launch(
             .unwrap_or_default(),
         members: members.clone(),
     };
-    projected.launch_session = Some(session.clone());
-    let entries = members
-        .iter()
+    let session_id = session.id.clone();
+    let entries: Vec<_> = members
+        .into_iter()
         .map(|member| {
-            if member.snapshot.is_none() {
+            let overrides = member.snapshot.map(|snapshot| LaunchAccountOverrides {
+                snapshot: Some(snapshot),
+                mod_args: member.mod_args.unwrap_or_default(),
+                position_preset_id: None,
+                resolution: member.resolution,
+                fps: member.fps,
+            });
+            if overrides.is_none() {
+                crate::commands::launch::launch_warning(
+                    app,
+                    &member.account_id,
+                    "scheme",
+                    "账号缺少方案快照，本账号使用默认设置启动",
+                );
+            }
+            LaunchAccountEntry {
+                account_id: member.account_id,
+                overrides,
+            }
+        })
+        .collect();
+    let plan = LaunchBatchPlan::from_request(None, Some(entries.clone()))?;
+    let can_start = account_ids.iter().any(|id| {
+        let Ok(original) = AccountManager::load_meta(&config.accounts_dir, id) else {
+            return false;
+        };
+        let (effective, _) = super::launch::resolve_launch_entry(&config, &plan, &original, false)
+            .unwrap_or((original, None));
+        super::launch::preflight_account_meta(
+            &config,
+            &effective,
+            crate::launch_context::ContextPurpose::LaunchGame,
+        )
+        .is_ok()
+    });
+    if !can_start {
+        return defaults("没有通过启动检查的成员，保留当前模块设置".into());
+    }
+    let room_change = manager
+        .as_ref()
+        .zip(previous_room.as_ref())
+        .zip(resolved_room)
+        .filter(|((_, previous), next)| &previous.config != next);
+    let mut applied_room = None;
+    let finish_transition = || {
+        if let Err(error) = crate::commands::launch_scheme_recovery::write(state.inner(), None) {
+            state
+                .scheme_recovery_pending
+                .store(true, std::sync::atomic::Ordering::Release);
+            crate::logger::report_background_error(
+                "Launch",
+                &format!("无法清理方案恢复日志：{error}"),
+            );
+        }
+    };
+    if let Some(((manager, before), room)) = room_change {
+        let pending = crate::commands::launch_scheme_recovery::PendingApply {
+            session_id: session_id.clone(),
+            previous_room: Some(before.config.clone()),
+            previous_generation: Some(before.generation),
+            projected_room: Some(environment.room.clone()),
+        };
+        if let Err(error) =
+            crate::commands::launch_scheme_recovery::write(state.inner(), Some(pending))
+        {
+            return defaults(error.to_string());
+        }
+        match manager.save_scheme_config(before.generation, room) {
+            Ok(outcome) => applied_room = Some((manager, before, outcome)),
+            Err(error) => {
+                finish_transition();
+                return defaults(error);
+            }
+        }
+    }
+    let result = if let Some(error) = applied_room
+        .as_ref()
+        .and_then(|(_, _, outcome)| outcome.apply_warning.clone())
+    {
+        Err(AppError::ConfigWriteError(error))
+    } else {
+        mutate_loaded_global_config(state.inner(), app, |current| {
+            if !current
+                .launch_groups
+                .iter()
+                .any(|group| group.id == id && group.revision == revision)
+            {
                 return Err(AppError::ConfigReadError(
-                    "方案缺少账号快照，请重新编辑保存".into(),
+                    "启动期间方案已修改，请刷新后重试".into(),
                 ));
             }
-            Ok(crate::application::multi_instance::LaunchAccountEntry {
-                account_id: member.account_id.clone(),
-                overrides: crate::application::multi_instance::LaunchAccountOverrides {
-                    snapshot: member.snapshot.clone(),
-                    mod_args: member.mod_args.clone().unwrap_or_default(),
-                    position_preset_id: None,
-                    resolution: member.resolution.clone(),
-                    fps: member.fps,
-                },
-            })
+            let mut next = environment.project(current)?;
+            next.launch_session = Some(session);
+            *current = next;
+            Ok(true)
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
-    crate::commands::launch::preflight_scheme_entries(&projected, state.inner(), &entries)?;
-    crate::commands::launch_scheme_recovery::write(
-        state.inner(),
-        Some(crate::commands::launch_scheme_recovery::PendingApply {
-            session_id: session.id.clone(),
-            previous_room: previous_room
-                .as_ref()
-                .map(|snapshot| snapshot.config.clone()),
-        }),
-    )?;
-    // Commit room first; on any later failure restore only the fields this
-    // operation owns. Configuration mutations merge with the latest snapshot.
-    if let (Some(manager), Some(room)) = (&manager, resolved_room) {
-        let outcome = manager
-            .save_config(previous_room.as_ref().unwrap().generation, room)
-            .map_err(AppError::ConfigWriteError)?;
-        if let Some(warning) = outcome.apply_warning {
-            if let Some(previous) = previous_room {
-                manager
-                    .save_config(outcome.snapshot.generation, previous.config)
-                    .map_err(AppError::ConfigWriteError)?;
-            }
-            crate::commands::launch_scheme_recovery::write(state.inner(), None)?;
-            return Err(AppError::ConfigWriteError(warning));
-        }
-    }
-    let result = mutate_loaded_global_config(state.inner(), app, |current| {
-        let mut next = environment.project(current)?;
-        next.launch_session = Some(session);
-        *current = next;
-        Ok(true)
-    });
+        .and_then(|mutation| match mutation {
+            crate::application::configuration::ConfigurationMutation::Updated => Ok(()),
+            _ => Err(AppError::ConfigReadError("无法提交当前方案".into())),
+        })
+    };
     if let Err(error) = result {
-        if let (Some(manager), Some(previous)) = (manager, previous_room) {
-            manager
-                .save_config(manager.get_config().generation, previous.config)
-                .map_err(|rollback| {
-                    AppError::ConfigWriteError(format!("{error}；恢复跟房设置失败：{rollback}"))
-                })?;
+        if let Some((manager, before, outcome)) = applied_room {
+            if let Err(rollback) =
+                manager.save_scheme_config(outcome.snapshot.generation, before.config.clone())
+            {
+                state
+                    .scheme_recovery_pending
+                    .store(true, std::sync::atomic::Ordering::Release);
+                return defaults(format!("{error}；跟房设置待恢复：{rollback}"));
+            }
+            finish_transition();
         }
-        crate::commands::launch_scheme_recovery::write(state.inner(), None)?;
-        return Err(error);
+        return defaults(error.to_string());
     }
-    crate::commands::launch_scheme_recovery::write(state.inner(), None)?;
-    Ok(entries)
+    if applied_room.is_some() {
+        finish_transition();
+    }
+    Ok(PreparedScheme::Saved {
+        entries,
+        session_id,
+    })
+}
+
+fn selected_members(
+    scheme: &LaunchGroup,
+    requested: Option<&[String]>,
+) -> Result<Vec<String>, AppError> {
+    if let Some(subset) = requested {
+        LaunchBatchPlan::from_request(Some(subset.to_vec()), None)?;
+        if subset.iter().any(|id| !scheme.account_ids.contains(id)) {
+            return Err(AppError::ConfigReadError("请选择方案内的账号".into()));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let selected: Vec<_> = scheme
+        .account_ids
+        .iter()
+        .filter(|id| requested.is_none_or(|subset| subset.contains(id)))
+        .filter(|id| {
+            AccountManager::is_valid_account_id(id) && seen.insert(id.to_ascii_lowercase())
+        })
+        .cloned()
+        .collect();
+    if selected.is_empty() {
+        return Err(AppError::ConfigReadError("方案中没有可启动的账号".into()));
+    }
+    Ok(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_launch_uses_only_selected_members_in_saved_order() {
+        let scheme = LaunchGroup {
+            account_ids: ["acount1", "acount2", "acount3"].map(String::from).to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(
+            selected_members(&scheme, Some(&["acount3".into(), "acount1".into()])).unwrap(),
+            ["acount1", "acount3"]
+        );
+        assert!(selected_members(&scheme, Some(&["acount4".into()])).is_err());
+        assert!(selected_members(&scheme, Some(&["acount1".into(), "acount1".into()])).is_err());
+        let mut damaged = scheme;
+        damaged
+            .account_ids
+            .extend(["broken".into(), "acount1".into()]);
+        assert_eq!(
+            selected_members(&damaged, None).unwrap(),
+            ["acount1", "acount2", "acount3"]
+        );
+    }
 }

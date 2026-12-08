@@ -62,6 +62,7 @@ pub struct ResourceState {
 #[derive(Serialize)]
 pub struct InstallResult {
     path: String,
+    backup_path: Option<String>,
     task_id: u64,
 }
 impl Asset {
@@ -583,7 +584,7 @@ pub async fn install_mod_resource(
     .map_err(|error| format!("Mod 安装前校验失败：{error}"))??;
     let id = task.task_id();
     let stage = parent.join(format!(".d2rhub-resource-{}", uuid::Uuid::new_v4()));
-    let result: Result<PathBuf, String> = async {
+    let result: Result<Option<PathBuf>, String> = async {
         fs::create_dir(&stage).map_err(err)?;
         let payload = stage.join("payload");
         if let Some(local) = local_file {
@@ -631,22 +632,7 @@ pub async fn install_mod_resource(
             },
         )?;
         cancelled(&task)?;
-        if let Some(backup) = crate::resource_install::replace(&parent, &output, &destination)? {
-            // The user chose replacement. Discard the old tree after commit, so a
-            // failed download never destroys the currently usable installation.
-            debug_assert_eq!(backup.parent(), Some(parent.as_path()));
-            if let Err(error) = fs::remove_dir_all(&backup) {
-                crate::logger::log_msg(
-                    "WARN",
-                    "HubMod",
-                    &format!(
-                        "新 Mod 已安装，旧目录清理失败 {}: {error}",
-                        backup.display()
-                    ),
-                );
-            }
-        }
-        Ok(destination.clone())
+        crate::resource_install::replace(&parent, &output, &destination)
     }
     .await;
     // stage is always a newly created UUID child of the checked destination parent.
@@ -654,12 +640,17 @@ pub async fn install_mod_resource(
         let _ = fs::remove_dir_all(&stage);
     }
     match result {
-        Ok(path) => {
+        Ok(backup) => {
             drop(_lease);
             crate::hub_mod_settings::synchronize_installed(&shared);
-            let _ = task.succeed("资源已安装，可在 Mod 管理中使用");
+            let message = backup.as_ref().map_or_else(
+                || "资源已安装，可在 Mod 管理中使用".into(),
+                |path| format!("资源已安装，原目录备份位于 {}", path.display()),
+            );
+            let _ = task.succeed(&message);
             Ok(InstallResult {
-                path: path.to_string_lossy().into_owned(),
+                path: destination.to_string_lossy().into_owned(),
+                backup_path: backup.map(|path| path.to_string_lossy().into_owned()),
                 task_id: id,
             })
         }

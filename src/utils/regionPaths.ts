@@ -31,6 +31,16 @@ export function normalizeAccountRegion(
   }
 }
 
+export function existingAccountRegion(
+  raw: string | null | undefined,
+  config: GlobalConfig | null | undefined,
+): AccountRegion | null {
+  if (raw?.trim()) return normalizeAccountRegion(raw);
+  const cn = Boolean(config?.cn_game_path?.trim());
+  const global = Boolean(config?.global_game_path?.trim());
+  return cn === global ? null : cn ? "CN" : "KR";
+}
+
 export function normalizeInternationalAccountRegion(
   region: string | null | undefined,
 ): InternationalAccountRegion | null {
@@ -57,7 +67,7 @@ export function requiresTokenMigration(
   region: string | null | undefined,
   config?: GlobalConfig | null,
 ): boolean {
-  if (authMode === "token") return false;
+  if (authMode === "token" || authMode === "steam") return false;
   if (isInternationalRegion(region)) return true;
   if (region?.trim() || !config) return false;
 

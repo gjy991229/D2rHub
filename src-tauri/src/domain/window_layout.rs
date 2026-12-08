@@ -540,6 +540,16 @@ mod tests {
     }
 
     #[test]
+    fn saving_layouts_rejects_duplicate_names_after_normalization() {
+        let mut first = layout();
+        first.name = "Desk".into();
+        let mut second = first.clone();
+        second.id = "other".into();
+        second.name = " DESK ".into();
+        assert!(validate_layout_configuration(&[first, second], None).is_err());
+    }
+
+    #[test]
     fn invalid_sizes_offscreen_rectangles_and_missing_selection_are_rejected() {
         let mut value = layout();
         value.windows[0].width = 799;

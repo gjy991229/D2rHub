@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct PendingApply {
     pub session_id: String,
     pub previous_room: Option<RoomAutomationConfig>,
+    #[serde(default)]
+    pub previous_generation: Option<u64>,
+    #[serde(default)]
+    pub projected_room: Option<crate::domain::launch_scheme::SchemeRoomAccounts>,
 }
 
 fn store(state: &SharedState) -> Result<ModuleConfigStore, AppError> {
@@ -52,9 +56,22 @@ pub(crate) fn recover(state: &SharedState) -> Result<(), AppError> {
             let snapshot = controller
                 .load_or_initialize(None, &[])
                 .map_err(|error| AppError::ConfigReadError(error.to_string()))?;
-            controller
-                .save(snapshot.generation, room, &[])
-                .map_err(|error| AppError::ConfigWriteError(error.to_string()))?;
+            // Older journals did not record a generation. New journals can
+            // distinguish our interrupted save from a later independent edit.
+            if pending
+                .previous_generation
+                .is_none_or(|generation| generation.checked_add(1) == Some(snapshot.generation))
+                && pending.projected_room.as_ref().is_none_or(|target| {
+                    target.primary_account_id == snapshot.config.primary_account_id
+                        && target.follower_account_ids == snapshot.config.follower_account_ids
+                        && !snapshot.config.join_only
+                })
+                && snapshot.config != room
+            {
+                controller
+                    .save(snapshot.generation, room, &[])
+                    .map_err(|error| AppError::ConfigWriteError(error.to_string()))?;
+            }
         }
     }
     write(state, None)
@@ -203,6 +220,8 @@ mod tests {
             Some(PendingApply {
                 session_id: "not-committed".into(),
                 previous_room: Some(before.config.clone()),
+                previous_generation: Some(before.generation),
+                projected_room: None,
             }),
         )
         .unwrap();

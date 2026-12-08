@@ -37,7 +37,7 @@ const group: LaunchGroup = {
 afterEach(cleanup);
 
 describe("launch group controls", () => {
-  it("opens incomplete legacy schemes directly for explicit editing", () => {
+  it("launches legacy schemes with account defaults", () => {
     const onEdit = vi.fn();
     const onLaunch = vi.fn();
     render(
@@ -53,9 +53,9 @@ describe("launch group controls", () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle(`补全启动方案“${group.name}”`));
-    expect(onLaunch).not.toHaveBeenCalled();
-    expect(onEdit).toHaveBeenCalledWith(group);
+    fireEvent.click(screen.getByRole("button", { name: `启动 ${group.name}` }));
+    expect(onLaunch).toHaveBeenCalledWith(group);
+    expect(onEdit).not.toHaveBeenCalled();
   });
 
   it("adds and removes a scheme from the main action bar through the star control", () => {

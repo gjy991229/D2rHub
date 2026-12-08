@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { emitEvent, invokeCommand } from "../platform/tauri";
 import type { LaunchAccountEntry, LaunchProgress, LaunchResult } from "./types";
 import { showToast } from "../components/ui/Toast";
+import { useGlobalConfig } from "./globalConfig";
+import { flushAccountQuickSettings } from "../hooks/useAccountQuickSettings";
 
 export interface LaunchLog {
   timestamp: string;
@@ -43,6 +45,7 @@ export const useLaunch = create<LaunchState>((set, _get) => ({
   startLaunch: async (accountIds: string[]) => {
     set({ launching: true, progress: {}, results: [], error: null });
     try {
+      await flushAccountQuickSettings(accountIds);
       const results = await invokeCommand<LaunchResult[]>("launch_accounts", {
         accountIds,
       });
@@ -65,6 +68,8 @@ export const useLaunch = create<LaunchState>((set, _get) => ({
   startSavedScheme: async (id, revision, accountIds) => {
     set({ launching: true, progress: {}, results: [], error: null });
     try {
+      const members = accountIds ?? useGlobalConfig.getState().config?.launch_groups.find(group => group.id === id)?.account_ids ?? [];
+      await flushAccountQuickSettings(members);
       const results = await invokeCommand<LaunchResult[]>("launch_saved_scheme", { id, revision, accountIds });
       set({ results, launching: false });
       results.filter(result => result.error).forEach(result => showToast(result.success ? "warning" : "error", result.error!));
@@ -79,6 +84,7 @@ export const useLaunch = create<LaunchState>((set, _get) => ({
   startSchemeLaunch: async (entries: LaunchAccountEntry[]) => {
     set({ launching: true, progress: {}, results: [], error: null });
     try {
+      await flushAccountQuickSettings(entries.map(entry => entry.account_id));
       const results = await invokeCommand<LaunchResult[]>("launch_accounts", { entries });
       set({ results, launching: false });
 
@@ -148,7 +154,6 @@ export const useLaunch = create<LaunchState>((set, _get) => ({
   },
 
   reset: () => {
-    invokeCommand("cancel_launch").catch(() => {});
     set({ launching: false, progress: {}, results: [], error: null });
   },
 

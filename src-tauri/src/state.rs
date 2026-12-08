@@ -36,6 +36,7 @@ pub struct AppState {
     pub host_runtime_busy: AtomicBool,
     /// Serializes activation, profile transitions and explicit optional starts.
     pub(crate) runtime_activation_lock: Mutex<()>,
+    pub(crate) scheme_recovery_pending: AtomicBool,
     /// 高风险运行服务是否已经完成激活。
     pub(crate) runtime_activated: AtomicBool,
     pub(crate) core_recovery_complete: AtomicBool,
@@ -78,6 +79,7 @@ impl AppState {
             tasks: TaskRuntime::default(),
             host_runtime_busy: AtomicBool::new(false),
             runtime_activation_lock: Mutex::new(()),
+            scheme_recovery_pending: AtomicBool::new(false),
             runtime_activated: AtomicBool::new(false),
             core_recovery_complete: AtomicBool::new(false),
             restart_pending: AtomicBool::new(false),

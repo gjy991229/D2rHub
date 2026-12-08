@@ -110,12 +110,25 @@ fn validate(m: &Manifest) -> Result<(), String> {
     }
     downloads::validate_payload(&m.assets[0].payload)
 }
-fn cached(app: &tauri::AppHandle) -> Result<Manifest, String> {
-    let path = downloads::cache_root(app)?.join("software-v2.json");
-    let m: Manifest = serde_json::from_slice(&fs::read(path).map_err(|_| "请先检查软件更新")?)
-        .map_err(|e| e.to_string())?;
-    validate(&m)?;
-    Ok(m)
+// Only an index obtained from an official HTTPS release during this process
+// may authorize installation. Keep the raw sequence/revision fields for rollback checks.
+static VERIFIED_INDEX: tokio::sync::Mutex<Option<serde_json::Value>> =
+    tokio::sync::Mutex::const_new(None);
+
+async fn release_manifest(
+    app: &tauri::AppHandle,
+    state: &SharedState,
+    refresh: bool,
+) -> Result<Manifest, String> {
+    let mut known = VERIFIED_INDEX.lock().await;
+    if refresh || known.is_none() {
+        let latest = downloads::fetch_online_index(app, state, "software", known.clone(), |v| {
+            validate(&serde_json::from_value(v.clone()).map_err(|e| e.to_string())?)
+        })
+        .await?;
+        *known = Some(latest);
+    }
+    serde_json::from_value(known.as_ref().unwrap().clone()).map_err(|e| e.to_string())
 }
 fn installer_path(app: &tauri::AppHandle, p: &Payload) -> Result<PathBuf, String> {
     Ok(downloads::cache_root(app)?.join("installers").join(format!(
@@ -129,12 +142,7 @@ pub async fn check_software_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedState>,
 ) -> Result<SoftwareUpdate, String> {
-    let value = downloads::fetch_index(&app, state.inner(), "software", |v| {
-        let m: Manifest = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
-        validate(&m)
-    })
-    .await?;
-    let m: Manifest = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let m = release_manifest(&app, state.inner(), true).await?;
     let p = &m.assets[0].payload;
     let path = installer_path(&app, p)?;
     Ok(SoftwareUpdate {
@@ -150,7 +158,7 @@ pub async fn download_software_update(
     state: tauri::State<'_, SharedState>,
     version: String,
 ) -> Result<SoftwareUpdate, String> {
-    let m = cached(&app)?;
+    let m = release_manifest(&app, state.inner(), false).await?;
     let p = &m.assets[0].payload;
     if p.version != version || !downloads::version_newer(&version, env!("CARGO_PKG_VERSION")) {
         return Err("更新已变化或不是更高版本，请重新检查".into());
@@ -207,12 +215,12 @@ pub async fn download_software_update(
     }
 }
 #[tauri::command]
-pub fn launch_downloaded_update(
+pub async fn launch_downloaded_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedState>,
     version: String,
 ) -> Result<(), String> {
-    let m = cached(&app)?;
+    let m = release_manifest(&app, state.inner(), false).await?;
     let p = &m.assets[0].payload;
     if p.version != version || !downloads::version_newer(&version, env!("CARGO_PKG_VERSION")) {
         return Err("拒绝运行过期或降级安装包".into());
@@ -226,8 +234,10 @@ pub fn launch_downloaded_update(
         return Err("请等待后台任务结束后安装软件更新".into());
     }
     let path = installer_path(&app, p)?;
-    verify_installer(&path, p)?;
-    std::process::Command::new(path)
+    let locked =
+        crate::infrastructure::verified_file::LockedFile::open(&path).map_err(|e| e.to_string())?;
+    verify_installer(&locked.path, p)?;
+    std::process::Command::new(&locked.path)
         .spawn()
         .map_err(|e| e.to_string())?;
     app.exit(0);

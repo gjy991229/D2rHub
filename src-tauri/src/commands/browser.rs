@@ -282,34 +282,43 @@ fn set_profile_name(
     Ok(())
 }
 
-pub fn launch_browser_for_account_impl(
+pub(crate) fn open_profile_window(
     config: &GlobalConfig,
     browser_path: &str,
     account_id: &str,
-) -> Result<(), AppError> {
+    url: Option<&str>,
+    track_login: bool,
+) -> Result<Option<String>, AppError> {
     ensure_browser_path_allowed(config, browser_path)?;
-    let (user_data_dir, profile_name) = prepare_browser_profile(config, browser_path, account_id)?;
-
-    let user_data_arg = format!("--user-data-dir={}", user_data_dir.to_string_lossy());
-    let profile_dir_arg = format!("--profile-directory={}", profile_name);
-
-    let args = vec![
-        user_data_arg,
-        profile_dir_arg,
-        "--no-first-run".to_string(),
-        "--no-default-browser-check".to_string(),
-    ];
-
-    let _ = silent_cmd(browser_path)
-        .args(&args)
+    if let Some(url) = url {
+        ensure_allowed_bnet_login_url(url)?;
+    }
+    let (directory, profile) = prepare_browser_profile(config, browser_path, account_id)?;
+    let mut command = silent_cmd(browser_path);
+    command
+        .arg(format!("--user-data-dir={}", directory.display()))
+        .arg(format!("--profile-directory={profile}"))
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--new-window",
+        ]);
+    if track_login && config.auto_close_browser {
+        return crate::infrastructure::login_window::open(
+            command,
+            std::path::Path::new(browser_path),
+            url,
+        );
+    }
+    command
+        .arg(url.unwrap_or("about:blank"))
         .spawn()
-        .map_err(|e| AppError::FileError(format!("启动浏览器失败: {}", e)))?;
-
-    Ok(())
+        .map_err(|e| AppError::FileError(format!("启动浏览器失败：{e}")))?;
+    Ok(None)
 }
 
 /// 启动浏览器并打开账号对应的独立 Profile。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn launch_browser_for_account(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedState>,
@@ -329,17 +338,8 @@ pub fn launch_browser_for_account(
     )?;
     let browser_path = config.browser_path.clone();
 
-    // 在启动浏览器之前，收集现有的 Chrome/Edge 窗口句柄列表
-    #[cfg(target_os = "windows")]
-    let before_hwnds = crate::infrastructure::system::collect_chrome_windows();
-
     AccountManager::load_meta(&config.accounts_dir, &account_id)?;
-    launch_browser_for_account_impl(&config, &browser_path, &account_id)?;
-
-    // 启动后台监测线程，自动将新打开的浏览器空白窗口置顶并激活
-    #[cfg(target_os = "windows")]
-    crate::infrastructure::system::bring_browser_login_to_foreground(before_hwnds);
-
+    open_profile_window(&config, &browser_path, &account_id, None, false)?;
     Ok(())
 }
 
@@ -362,45 +362,16 @@ pub fn check_browser_running(browser_type: String) -> bool {
     false
 }
 
-/// 强行杀死同名浏览器的所有进程（已重定向为安全的窗口点杀，避免关闭默认浏览器）
+/// Close only the login window for the supplied opening receipt.
 #[tauri::command]
-pub fn kill_browser_processes(_browser_type: String) {
-    #[cfg(target_os = "windows")]
-    {
-        crate::commands::account::close_browser_login_windows();
+pub fn kill_browser_processes(receipt: Option<String>) {
+    if let Some(receipt) = receipt {
+        crate::infrastructure::login_window::close(&receipt);
     }
 }
 
-/// 使用账号对应的浏览器配置文件打开指定 URL
-fn open_url_for_account_impl(
-    config: &GlobalConfig,
-    browser_path: &str,
-    account_id: &str,
-    url: &str,
-) -> Result<(), AppError> {
-    let (user_data_dir, profile_name) = prepare_browser_profile(config, browser_path, account_id)?;
-
-    let user_data_arg = format!("--user-data-dir={}", user_data_dir.to_string_lossy());
-    let profile_dir_arg = format!("--profile-directory={}", profile_name);
-
-    let args = vec![
-        user_data_arg,
-        profile_dir_arg,
-        "--no-first-run".to_string(),
-        "--no-default-browser-check".to_string(),
-        url.to_string(),
-    ];
-
-    let _ = silent_cmd(browser_path)
-        .args(&args)
-        .spawn()
-        .map_err(|e| AppError::FileError(format!("启动浏览器失败: {}", e)))?;
-
-    Ok(())
-}
-
 /// 打开登录 URL，并复用账号对应的隔离 Profile。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_url_in_browser(
     state: tauri::State<'_, SharedState>,
     browser_path: String,
@@ -413,18 +384,15 @@ pub fn open_url_in_browser(
         .snapshot()
         .ok_or_else(|| AppError::ConfigReadError("未配置".into()))?;
 
-    #[cfg(target_os = "windows")]
-    let before_hwnds = crate::infrastructure::system::collect_chrome_windows();
-
     ensure_browser_path_allowed(&config, &browser_path)?;
-    ensure_allowed_bnet_login_url(&url)?;
-
     AccountManager::load_meta(&config.accounts_dir, &account_id)?;
-    open_url_for_account_impl(&config, &config.browser_path, &account_id, &url)?;
-
-    #[cfg(target_os = "windows")]
-    crate::infrastructure::system::bring_browser_login_to_foreground(before_hwnds);
-
+    open_profile_window(
+        &config,
+        &config.browser_path,
+        &account_id,
+        Some(&url),
+        false,
+    )?;
     Ok(())
 }
 
@@ -455,12 +423,12 @@ pub fn sync_browser_profile_name(config: &GlobalConfig, account_id: &str) -> Res
 ///
 /// Token 向导会先创建一个待完成的账号，因此这里和 Battle.net 登录流程一样，
 /// 可以依赖稳定的账号 ID 选择 Profile。URL 仍受 Battle.net 登录页白名单约束。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_token_login_url(
     state: tauri::State<'_, SharedState>,
     account_id: String,
     url: String,
-) -> Result<(), AppError> {
+) -> Result<Option<String>, AppError> {
     let _account_lease = AccountLifecycleLease::try_acquire(state.inner(), &account_id)?;
     let config = state
         .configuration()
@@ -472,18 +440,8 @@ pub fn open_token_login_url(
             "尚未配置用于获取 Token 的浏览器".to_string(),
         ));
     }
-    ensure_allowed_bnet_login_url(&url)?;
-
-    #[cfg(target_os = "windows")]
-    let before_hwnds = crate::infrastructure::system::collect_chrome_windows();
-
     AccountManager::load_meta(&config.accounts_dir, &account_id)?;
-    open_url_for_account_impl(&config, &config.browser_path, &account_id, &url)?;
-
-    #[cfg(target_os = "windows")]
-    crate::infrastructure::system::bring_browser_login_to_foreground(before_hwnds);
-
-    Ok(())
+    open_profile_window(&config, &config.browser_path, &account_id, Some(&url), true)
 }
 
 #[cfg(test)]

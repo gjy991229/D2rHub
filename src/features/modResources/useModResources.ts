@@ -115,7 +115,7 @@ export function useModResources({ edition, onInstalled, onBusy }: Options) {
       const result = await modResourcesGateway.install(edition, asset.id, localFile);
       notifyModCatalogChanged();
       if (!current()) return;
-      setFeedback({ assetId: asset.id, installedPath: result.path });
+      setFeedback({ assetId: asset.id, installedPath: result.path, backupPath: result.backup_path });
       await read();
       await installedCallback.current?.().catch(error => {
         if (current()) setReadError(String(error));

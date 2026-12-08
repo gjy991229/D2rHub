@@ -96,6 +96,7 @@ impl AccountGameSettingsRepository for AccountGameSettingsAdapter<'_> {
         let path = context
             .required_saved_games_directory()?
             .join("Settings.json");
+        crate::infrastructure::launch_settings::recover(&path)?;
         read_required_settings_file(&path, "系统 Settings.json")
     }
 
@@ -108,6 +109,7 @@ impl AccountGameSettingsRepository for AccountGameSettingsAdapter<'_> {
         let path = context
             .required_saved_games_directory()?
             .join("Settings.json");
+        crate::infrastructure::launch_settings::recover(&path)?;
         read_optional_settings_file(&path)
     }
 
@@ -125,6 +127,7 @@ impl AccountGameSettingsRepository for AccountGameSettingsAdapter<'_> {
         let path = context
             .required_saved_games_directory()?
             .join("Settings.json");
+        crate::infrastructure::launch_settings::recover(&path)?;
         let settings = read_required_settings_file(&path, "系统 Settings.json")?;
         save_account_settings_with_config(self.config, &account.id, &settings)?;
         Ok(settings)

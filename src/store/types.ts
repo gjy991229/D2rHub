@@ -100,6 +100,7 @@ export interface GlobalConfig {
   launch_session?: { id: string; scheme: LaunchGroup; started_at: string; members?: LaunchGroupMember[] } | null;
   version: number;
   cn_battle_net_path: string;
+  steam_path?: string;
   cn_game_path: string;
   cn_saved_games_path: string;
   global_game_path: string;
@@ -259,6 +260,7 @@ export interface DropObservation {
 }
 
 export interface StatsData {
+  active_record_ids?: number[];
   records: SceneRecord[];
   observations: DropObservation[];
   strategies: MergeStrategy[];
@@ -342,6 +344,7 @@ export interface AccountMeta {
   position_presets?: WindowPositionPreset[];
   active_position_id?: string | null;
   auth_mode?: string | null;
+  steam_login?: string | null;
   region?: string | null;
   language?: string | null;
   voicelanguage?: string | null;

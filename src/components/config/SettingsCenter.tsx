@@ -657,6 +657,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
                   ? void modFeatures.prepareFeature(accountId, capsuleId, "room-tools", autoStart)
                   : modWorkflow.actions.requestProcessing({ origin: "room-automation", accountId })}
                 onSaveLaunchScheme={modFeatures.saveRoomLaunchScheme}
+                onOpenTasks={() => void handleTabChange("tasks")}
                 onOpenMaintenance={() => void handleTabChange("advanced")}
               />
             )}

@@ -79,6 +79,78 @@ pub fn settings_snapshot(config: &GlobalConfig) -> Map<String, Value> {
         .collect()
 }
 
+/// On a type error, isolate optional launch data. Keep the order and identities
+/// of recoverable members so the same button can still launch their defaults.
+pub(crate) fn recover_preferences(value: &mut Value) {
+    fn retain_items<T: serde::de::DeserializeOwned>(object: &mut Map<String, Value>, key: &str) {
+        match object.get_mut(key) {
+            Some(Value::Array(items)) => items.retain(|item| T::deserialize(item).is_ok()),
+            Some(_) => {
+                object.remove(key);
+            }
+            None => {}
+        }
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    retain_items::<WindowLayout>(object, "window_layouts");
+    retain_items::<super::window_layout::WindowFrameProfile>(object, "window_frame_profiles");
+    retain_items::<super::config::LaunchSchemeShortcut>(object, "launch_scheme_shortcuts");
+    retain_items::<String>(object, "favorite_launch_group_ids");
+    if let Some(groups) = object
+        .get_mut("launch_groups")
+        .and_then(Value::as_array_mut)
+    {
+        for item in groups {
+            if LaunchGroup::deserialize(&*item).is_ok() {
+                continue;
+            }
+            if let Some(group) = item.as_object_mut() {
+                if group
+                    .get("environment")
+                    .is_some_and(|env| SchemeEnvironment::deserialize(env).is_err())
+                {
+                    group.remove("environment");
+                }
+                if let Some(members) = group.get_mut("members").and_then(Value::as_array_mut) {
+                    for member in members {
+                        if super::config::LaunchGroupMember::deserialize(&*member).is_err() {
+                            if let Some(id) = member.get("account_id").and_then(Value::as_str) {
+                                *member = serde_json::json!({"account_id": id});
+                            }
+                        }
+                    }
+                }
+                retain_items::<super::config::LaunchGroupMember>(group, "members");
+                retain_items::<String>(group, "account_ids");
+            }
+        }
+    }
+    retain_items::<LaunchGroup>(object, "launch_groups");
+    if object
+        .get("launch_session")
+        .is_some_and(|session| Option::<LaunchSession>::deserialize(session).is_err())
+    {
+        object.remove("launch_session");
+    }
+    if object
+        .get("window_layout_enabled")
+        .is_some_and(|field| !field.is_boolean())
+    {
+        object.remove("window_layout_enabled");
+    }
+    for key in [
+        "active_window_layout_id",
+        "cn_saved_games_path",
+        "global_saved_games_path",
+    ] {
+        if object.get(key).is_some_and(|field| !field.is_string()) {
+            object.remove(key);
+        }
+    }
+}
+
 /// Run on raw JSON before deserialization so a durable backup can retain every old value.
 pub fn migrate_schemes(value: &mut Value) -> bool {
     let mut library: Vec<WindowLayout> = match value.get("window_layouts") {
@@ -273,10 +345,14 @@ impl SchemeEnvironment {
         config.rune_audio_external_target = None;
         config.window_layout_enabled = self.layout_id.is_some();
         config.active_window_layout_id.clone_from(&self.layout_id);
-        super::window_layout::validate_layout_configuration(
-            &config.window_layouts,
-            config.active_window_layout_id.as_deref(),
-        )?;
+        if let Some(id) = &self.layout_id {
+            config
+                .window_layouts
+                .iter()
+                .find(|layout| &layout.id == id)
+                .ok_or_else(|| AppError::ConfigReadError("方案引用的布局不存在".into()))?
+                .validate()?;
+        }
         Ok(config)
     }
 
@@ -463,16 +539,23 @@ mod tests {
     }
 
     #[test]
-    fn projection_rejects_invalid_library_or_missing_layout_before_applying_settings() {
+    fn projection_without_a_layout_ignores_unrelated_duplicate_names() {
         let config = GlobalConfig {
             window_layouts: vec![layout("one", "duplicate"), layout("two", " DUPLICATE ")],
             ..Default::default()
         };
-        assert!(environment(&config).project(&config).is_err());
-        let valid = GlobalConfig::default();
-        let mut recipe = environment(&valid);
+        let projected = environment(&config).project(&config).unwrap();
+        assert!(!projected.window_layout_enabled);
+        assert!(projected.active_window_layout_id.is_none());
+        assert_eq!(projected.window_layouts, config.window_layouts);
+    }
+
+    #[test]
+    fn projection_rejects_a_missing_selected_layout() {
+        let config = GlobalConfig::default();
+        let mut recipe = environment(&config);
         recipe.layout_id = Some("missing".into());
-        assert!(recipe.project(&valid).is_err());
+        assert!(recipe.project(&config).is_err());
     }
 
     fn environment(config: &GlobalConfig) -> SchemeEnvironment {

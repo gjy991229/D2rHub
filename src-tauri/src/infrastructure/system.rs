@@ -1149,27 +1149,6 @@ pub fn collect_chrome_windows() -> std::collections::HashSet<isize> {
     std::collections::HashSet::new()
 }
 
-/// 监测新拉起的空白浏览器窗口，并将其置顶
-#[cfg(target_os = "windows")]
-pub fn bring_browser_login_to_foreground(before_hwnds: std::collections::HashSet<isize>) {
-    std::thread::spawn(move || {
-        for _ in 0..12 {
-            // 最多等待 3 秒 (12 * 250ms)
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            let current = collect_chrome_windows();
-            for hwnd in current {
-                if !before_hwnds.contains(&hwnd) {
-                    bring_window_to_foreground_raw(hwnd);
-                    return;
-                }
-            }
-        }
-    });
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn bring_browser_login_to_foreground(_before_hwnds: std::collections::HashSet<isize>) {}
-
 /// 监测新拉起的战网窗口，并将其置顶（Tauri 暴露指令）
 pub fn bring_bnet_to_foreground() {
     #[cfg(target_os = "windows")]

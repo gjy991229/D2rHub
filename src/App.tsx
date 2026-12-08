@@ -1,7 +1,6 @@
 import { LaunchGroupEditor } from "./components/dashboard/LaunchGroupEditor";
 import { useEffect, useRef, useState } from "react";
 import { useAccountBatch, refreshBatchRunning } from "./hooks/useAccountBatch";
-import { flushAccountQuickSettings } from "./hooks/useAccountQuickSettings";
 import { invokeCommand, listenEvent } from "./platform/tauri";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AlertTriangle } from "lucide-react";
@@ -245,7 +244,6 @@ function App() {
       batchLock.current = true;
       setDispatchingBatch(true);
       try {
-        await flushAccountQuickSettings(group.account_ids);
         const settings = useGlobalConfig.getState();
         if (!schemeShortcutEnabled.current || settings.initialLoading || settings.saving || settings.restarting
           || useLaunch.getState().launching) return;
@@ -265,15 +263,11 @@ function App() {
     batchLock.current = true;
     setDispatchingBatch(true);
     try {
-      await flushAccountQuickSettings(requestedIds);
       const running = await refreshBatchRunning();
       const requested = new Set(requestedIds);
       const ids = sortAccountsByCardOrder(useAccounts.getState().accounts)
         .filter(account => requested.has(account.id) && !running.has(account.id)).map(account => account.id);
       if (!ids.length) { batch.clear(); showToast("info", "所选账号已经运行或已移除"); return; }
-      const health = await invokeCommand<{ account_id: string; error: string | null }[]>("inspect_account_launch_health");
-      const invalid = ids.filter(id => !health.some(row => row.account_id === id && row.error === null));
-      if (invalid.length) throw new Error(invalid.map(id => `${accounts.find(a => a.id === id)?.display_name || id}：${health.find(row => row.account_id === id)?.error || "账号状态待确认"}`).join("；"));
       batch.clear();
       await startLaunch(ids);
     } catch (error) { showToast("error", `未启动：${error}`); }

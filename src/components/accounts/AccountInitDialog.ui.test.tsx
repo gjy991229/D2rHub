@@ -8,11 +8,11 @@ import type { AccountMeta, GlobalConfig } from "../../store/types";
 import { AccountInitDialog } from "./AccountInitDialog";
 
 const mocks = vi.hoisted(() => ({
-  config: {} as GlobalConfig,
+  config: {} as GlobalConfig, patch: vi.fn(),
   createAccount: vi.fn(), deleteAccount: vi.fn(), loadAccounts: vi.fn(),
   initializeBnetAccount: vi.fn(), reinitializeAccount: vi.fn(),
 }));
-vi.mock("../../store/globalConfig", () => ({ useGlobalConfig: () => ({ config: mocks.config }) }));
+vi.mock("../../store/globalConfig", () => ({ useGlobalConfig: () => ({ config: mocks.config, patch: mocks.patch }) }));
 vi.mock("../../store/accounts", () => ({ useAccounts: () => mocks }));
 vi.mock("../../platform/tauri", () => ({ invokeCommand: vi.fn(), listenEvent: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/plugin-shell", () => ({ open: vi.fn(async () => {}) }));
@@ -67,6 +67,25 @@ beforeEach(() => {
   vi.mocked(invokeCommand).mockReset().mockResolvedValue(undefined);
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+it("adds a remembered Steam account without requesting a Hub password or a configured Battle.net path", async () => {
+  mocks.config.cn_game_path = "";
+  mocks.config.global_game_path = "";
+  vi.mocked(invokeCommand).mockImplementation(async (command) => command === "get_steam_installation"
+    ? { accounts: ["alpha", "bravo"], game_directory: "D:/SteamLibrary/D2R" } : undefined);
+  mocks.createAccount.mockResolvedValue("steam-id");
+  const { onDone } = mount();
+  fireEvent.click(screen.getByRole("button", { name: "从 Steam 添加账号" }));
+  const steamPath = "D:/Custom Steam/steam.exe";
+  fireEvent.change(screen.getByRole("textbox", { name: "Steam 路径" }), { target: { value: steamPath } });
+  await screen.findByRole("option", { name: "bravo" });
+  expect(invokeCommand).toHaveBeenCalledWith("get_steam_installation", { steamPath });
+  fireEvent.change(screen.getByRole("combobox", { name: /Steam 登录名/ }), { target: { value: "bravo" } });
+  fireEvent.click(screen.getByRole("button", { name: "添加账号" }));
+  await waitFor(() => expect(onDone).toHaveBeenCalledWith("steam-id"));
+  expect(mocks.patch).toHaveBeenCalledWith({ steam_path: steamPath });
+  expect(mocks.createAccount).toHaveBeenCalledWith("bravo", "steam", "KR", undefined, undefined, undefined, false, "bravo");
+});
 
 describe("account creation wizard", () => {
   it("keeps the nickname, region, and language choices when returning or refreshing config", async () => {
@@ -184,11 +203,36 @@ describe("account creation wizard", () => {
     expect(view.onClose).toHaveBeenCalledTimes(2);
   });
 
+  it.each([["US", "NA", "us"], ["ASIA", "KR", "kr"], ["EUROPE", "EU", "eu"]])(
+    "renews a legacy %s account with its original region", async (alias, canonical, host) => {
+      mocks.config = { ...mocks.config, app_language: "en-US", global_saved_games_path: "" };
+      const user = userEvent.setup();
+      mount({ updateAccount: { ...existing, region: alias } });
+      await waitFor(() => expect(openUrl).toHaveBeenCalledWith(expect.stringContaining(`https://${host}.battle.net/`)));
+      await user.type(screen.getByLabelText("Login link or Token"), validToken);
+      await user.click(screen.getByRole("button", { name: "Save Token" }));
+      await waitFor(() => expect(invokeCommand).toHaveBeenCalledWith("update_account_meta",
+        expect.objectContaining({ accountId: existing.id, region: canonical })));
+    },
+  );
+
+  it("requires a region choice when both installations could own a legacy account", async () => {
+    mocks.config = { ...mocks.config, app_language: "en-US" };
+    const user = userEvent.setup();
+    mount({ updateAccount: { ...existing, region: undefined } });
+    expect(screen.getByRole("group", { name: "Game region" })).toBeTruthy();
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(invokeCommand).not.toHaveBeenCalledWith("update_account_meta", expect.anything());
+    await user.click(screen.getByRole("radio", { name: /Europe/ }));
+    await user.click(screen.getByRole("button", { name: "Open login page" }));
+    await waitFor(() => expect(openUrl).toHaveBeenCalledWith(expect.stringContaining("eu.battle.net")));
+  });
+
   it("ignores an old browser response after a different account session is opened", async () => {
     vi.useFakeTimers();
     mocks.config = { ...mocks.config, browser_path: "C:\\Browser.exe", browser_type: "edge" };
-    const oldLogin = deferred<void>();
-    const newLogin = deferred<void>();
+    const oldLogin = deferred<string>();
+    const newLogin = deferred<string>();
     vi.mocked(invokeCommand).mockImplementation(async (command, args) => command === "open_token_login_url"
       ? ((args as { accountId: string }).accountId === "existing" ? oldLogin.promise : newLogin.promise) as never
       : undefined);
@@ -197,10 +241,12 @@ describe("account creation wizard", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "取消" })));
     view.update({ open: true, updateAccount: { ...existing, id: "another", display_name: "Another" } });
     expect(invokeCommand).toHaveBeenCalledWith("open_token_login_url", expect.objectContaining({ accountId: "another" }));
-    await act(async () => { oldLogin.resolve(); await vi.advanceTimersByTimeAsync(1200); });
+    await act(async () => { oldLogin.resolve("old-receipt"); await vi.advanceTimersByTimeAsync(1200); });
+    expect(invokeCommand).toHaveBeenCalledWith("kill_browser_processes", { receipt: "old-receipt" });
+    expect(invokeCommand).not.toHaveBeenCalledWith("kill_browser_processes", { receipt: "new-receipt" });
     expect(screen.getByText("正在打开登录页面…")).toBeTruthy();
     expect(invokeCommand).not.toHaveBeenCalledWith("bring_self_to_foreground");
-    await act(async () => { newLogin.resolve(); await vi.advanceTimersByTimeAsync(1200); });
+    await act(async () => { newLogin.resolve("new-receipt"); await vi.advanceTimersByTimeAsync(1200); });
     expect(screen.getByText("登录页面已打开")).toBeTruthy();
     expect(vi.mocked(invokeCommand).mock.calls.filter(([command]) => command === "bring_self_to_foreground")).toHaveLength(1);
   });

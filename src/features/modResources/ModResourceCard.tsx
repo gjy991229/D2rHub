@@ -38,7 +38,7 @@ export function ModResourceCard({ asset, state, controller, installed, en }: Pro
   }, [active]);
 
   const actionLabel = active ? (en ? "Working…" : "正在处理…")
-    : current ? (en ? "Already up to date" : "当前已是最新版")
+    : current ? (en ? "Reinstall & replace" : "重新下载并覆盖")
     : hasLocal && local?.installed_version && local.update_available ? (en ? "Update Mod" : "更新 Mod")
     : hasLocal ? (en ? "Download & replace" : "下载并覆盖")
     : (en ? "Download & install" : "下载并安装");
@@ -57,6 +57,7 @@ export function ModResourceCard({ asset, state, controller, installed, en }: Pro
       <strong>{en ? "~" : "约 "}{MEMORY_REFERENCE[asset.id]} MB</strong>
     </div>}
     <small>{`${en ? "Game data" : "游戏数据版本"} ${asset.game_data_version}`}</small>
+    {current && <small>{en ? "Already up to date" : "当前已是最新版"}</small>}
     {status && <p className="resource-install-state" data-state={local?.protected ? "attention" : current ? "ready" : "update"}>{status}</p>}
     {incompatible && <p className="resource-note resource-attention">{en
       ? `Current game: ${state.game_data_version ?? "unknown"}. Package data: ${asset.game_data_version}. Installation is available; Hub will try to synchronize the local data version.`
@@ -90,7 +91,7 @@ export function ModResourceCard({ asset, state, controller, installed, en }: Pro
       </div>
     </div>}
     {feedback?.error && !installationCancelled && <p className="resource-error" role="alert">{feedback.error}</p>}
-    {feedback?.installedPath && <p className="resource-success" role="status">{en ? "Installation complete. Use Open folder to view the files." : "安装完成，可通过“打开目录”查看文件。"}</p>}
+    {feedback?.installedPath && <p className="resource-success" role="status">{en ? "Installation complete. Use Open folder to view the files." : "安装完成，可通过“打开目录”查看文件。"}{feedback.backupPath && <><br />{en ? "Previous files saved in " : "原文件已备份至 "}<code>{feedback.backupPath}</code></>}</p>}
     {!active && !feedback && task?.state === "failed" && <p className="resource-error" role="alert">{task.message}</p>}
     {!active && task?.state === "cancelled" && (!feedback || installationCancelled) && <p className="resource-note" role="status">{en ? "Installation cancelled. You can try again." : "安装已取消，可以重新开始。"}</p>}
   </article>;

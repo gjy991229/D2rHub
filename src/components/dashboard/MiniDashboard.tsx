@@ -198,7 +198,7 @@ export function MiniDashboard(props: MiniDashboardProps) {
     </div>
     <div className="mini-summary">{copy(`${visible.length} 个账号 · ${visible.filter(account => account.is_running).length} 个运行中`, `${visible.length} accounts · ${visible.filter(account => account.is_running).length} running`)}</div>
     {refreshError && <button className="mini-notice" title={refreshError} onClick={() => void run(async () => { await refreshRunning(); setRefreshError(null); })}><AlertCircle size={14} />{copy("状态刷新失败，点击重试", "Status unavailable · Retry")}</button>}
-    {availability && !availability.can_launch && <button className="mini-notice" title={launchGroupIssueDetails(availability.issues)} onClick={() => fullAction(props.onManageGroups)}><AlertCircle size={14} />{copy("方案配置不完整，点击处理", "Scheme needs attention · Edit")}</button>}
+    {availability && availability.issues.length > 0 && <button className="mini-notice" title={launchGroupIssueDetails(availability.issues)} onClick={() => fullAction(props.onManageGroups)}><AlertCircle size={14} />{copy("方案配置不完整，点击处理", "Scheme needs attention · Edit")}</button>}
     <div className="mini-account-list">
       {!visible.length && <div className="mini-empty"><Users size={26} /><strong>{copy("还没有账号", "No accounts yet")}</strong><p>{copy("添加账号后，即可在这里启动和切回游戏。", "Add an account to launch and switch games here.")}</p><button className="control-btn" onClick={() => fullAction(props.onAddAccount)}>{copy("添加账号", "Add account")}</button></div>}
       {visible.map(account => {

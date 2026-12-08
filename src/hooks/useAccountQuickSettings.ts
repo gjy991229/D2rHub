@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { emitEvent, invokeCommand, listenEvent } from "../platform/tauri";
 
 import { useAccounts } from "../store/accounts";
+import { showToast } from "../components/ui/Toast";
 import { readFramerateCap } from "../utils/gameSettings";
 
 export interface AccountQuickSettings {
@@ -20,7 +21,14 @@ type SettingsSubscriber = () => void;
 const settingsSubscribers = new Map<string, Set<SettingsSubscriber>>();
 const settingsFlushers = new Map<string, () => Promise<void>>();
 export async function flushAccountQuickSettings(accountIds: string[]): Promise<void> {
-  await Promise.all(accountIds.map(id => settingsFlushers.get(id)?.()));
+  await Promise.all(accountIds.map(async id => {
+    try {
+      await settingsFlushers.get(id)?.();
+    } catch (error) {
+      const name = useAccounts.getState().accounts.find(account => account.id === id)?.display_name || id;
+      showToast("warning", `${name} 的画质修改未保存，使用上次保存的设置继续启动：${error}`);
+    }
+  }));
 }
 let settingsListenerPromise: Promise<void> | null = null;
 

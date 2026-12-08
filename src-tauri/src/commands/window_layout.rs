@@ -457,14 +457,9 @@ pub async fn capture_account_window_position(
 
 pub(crate) struct LaunchLayoutPlan {
     targets: HashMap<String, (Option<String>, LayoutTarget)>,
-    existing: HashSet<String>,
 }
 
 impl LaunchLayoutPlan {
-    pub fn is_existing(&self, account_id: &str) -> bool {
-        self.existing.contains(&account_id.to_ascii_lowercase())
-    }
-
     pub fn target(&self, account: &AccountMeta) -> Option<LayoutTarget> {
         let (required_title, target) = self.targets.get(&account.id.to_ascii_lowercase())?;
         required_title
@@ -529,12 +524,7 @@ pub(crate) fn prepare_launch_layout(
         )));
     }
     let positions = layout.resolve_targets(&configured_monitors(Some(config))?)?;
-    let observed = windows::snapshot()?;
     let accounts = identities(config, state);
-    let existing = match_accounts(&accounts, &observed)
-        .into_iter()
-        .map(|(id, _)| id.to_ascii_lowercase())
-        .collect();
     let mut targets = HashMap::new();
     for account in &accounts {
         if !requested
@@ -561,7 +551,7 @@ pub(crate) fn prepare_launch_layout(
             );
         }
     }
-    Ok(Some(LaunchLayoutPlan { targets, existing }))
+    Ok(Some(LaunchLayoutPlan { targets }))
 }
 
 #[derive(Serialize)]
@@ -658,7 +648,6 @@ mod tests {
         for (required_title, expected) in [(None, Some(target)), (Some("previous".into()), None)] {
             let plan = LaunchLayoutPlan {
                 targets: HashMap::from([(account.id.clone(), (required_title, target))]),
-                existing: HashSet::new(),
             };
             assert_eq!(plan.target(&account), expected);
         }

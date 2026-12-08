@@ -30,7 +30,7 @@ pub enum AccountConfigurationError {
     UnsupportedRegion(String),
     #[error("不支持的认证方式: {0}")]
     UnsupportedAuthMode(String),
-    #[error("只有 Token 直启账号可以切换国际服服务器")]
+    #[error("只有 Token 和 Steam 账号可以切换国际服服务器")]
     RegionSwitchRequiresToken,
     #[error("账号缺少区服，无法切换服务器")]
     MissingRegion,
@@ -123,12 +123,14 @@ impl ClientEdition {
 pub enum AuthMode {
     BattleNet,
     Token,
+    Steam,
 }
 
 impl AuthMode {
     pub fn parse(raw: Option<&str>) -> Result<Self, AccountConfigurationError> {
         match raw.map(str::trim).filter(|value| !value.is_empty()) {
             None | Some("bnet") => Ok(Self::BattleNet),
+            Some("steam") => Ok(Self::Steam),
             Some("token") => Ok(Self::Token),
             Some(mode) => Err(AccountConfigurationError::UnsupportedAuthMode(
                 mode.to_string(),
@@ -140,6 +142,7 @@ impl AuthMode {
         match self {
             Self::BattleNet => "bnet",
             Self::Token => "token",
+            Self::Steam => "steam",
         }
     }
 }
@@ -186,9 +189,11 @@ pub struct AccountMeta {
     /// 主界面默认选择的位置胶囊；None 表示不指定窗口位置。
     #[serde(default)]
     pub active_position_id: Option<String>,
-    /// 认证模式 ("bnet" 或 "token")
+    /// 认证方式：bnet、token 或 steam。
     #[serde(default)]
     pub auth_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_login: Option<String>,
     /// Token 认证的区服 ("CN" 或 "Global")
     #[serde(default)]
     pub region: Option<String>,
@@ -231,6 +236,7 @@ impl AccountMeta {
             position_presets: Vec::new(),
             active_position_id: None,
             auth_mode: None,
+            steam_login: None,
             region: None,
             token: None,
             has_customized_settings: false,
@@ -386,7 +392,7 @@ impl AccountMeta {
         &mut self,
         requested_region: &str,
     ) -> Result<(), AccountConfigurationError> {
-        if AuthMode::parse(self.auth_mode.as_deref())? != AuthMode::Token {
+        if AuthMode::parse(self.auth_mode.as_deref())? == AuthMode::BattleNet {
             return Err(AccountConfigurationError::RegionSwitchRequiresToken);
         }
         let current_region = self

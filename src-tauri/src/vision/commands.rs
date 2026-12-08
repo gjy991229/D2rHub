@@ -10,12 +10,12 @@ fn resource_root(app: &tauri::AppHandle) -> std::path::PathBuf {
 }
 
 // Resource management is available independently of the recognition service.
-#[tauri::command(async)]
-pub fn vision_get_resource_package(
+#[tauri::command]
+pub async fn vision_get_resource_package(
     app: tauri::AppHandle,
     refresh: Option<bool>,
 ) -> Result<super::resources::PackageStatus, String> {
-    super::resources::package_status(&resource_root(&app), refresh.unwrap_or(false))
+    super::resources::status_for_display(&resource_root(&app), refresh.unwrap_or(false)).await
 }
 
 #[tauri::command]

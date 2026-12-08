@@ -1,4 +1,5 @@
 import "./corePanels.css";
+import { SteamPathField } from "../../../components/accounts/SteamPathField";
 import { ShieldAlert } from "lucide-react";
 
 import type { GlobalConfig } from "../../../store/types";
@@ -146,6 +147,7 @@ export function PathsPanel({
           pickFolder={pickFolder}
           applyDetectedPath={applyDetectedPath}
         />
+        <SteamPathField value={config.steam_path ?? ""} en={en} onChange={path => updateConfig(next => { next.steam_path = path; })} />
         <InstallationProfileFields
           edition="Global"
           config={config}

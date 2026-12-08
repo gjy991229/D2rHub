@@ -429,17 +429,44 @@ impl AccountCreationRepository for AccountCreationAdapter<'_> {
                 dir.display()
             )));
         }
-        let _host_runtime_lease = if context.auth_mode == AuthMode::Token {
-            None
-        } else {
-            Some(HostRuntimeLease::try_acquire(self.state)?)
+        if context.auth_mode == AuthMode::Steam {
+            let login = account.steam_login.as_deref().unwrap_or_default();
+            crate::infrastructure::steam::saved_account_id(&self.config.steam_path, login)?;
+            for id in AccountManager::list_ids(&self.config.accounts_dir) {
+                let other = AccountManager::load_meta(&self.config.accounts_dir, &id)?;
+                if other.auth_mode.as_deref() == Some("steam")
+                    && other
+                        .steam_login
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(login))
+                {
+                    return Err(AppError::ConfigReadError("这个 Steam 账号已添加".into()));
+                }
+            }
+        }
+        let host_runtime_lease = match HostRuntimeLease::try_acquire(self.state) {
+            Ok(lease) => Some(lease),
+            Err(error) if context.auth_mode != AuthMode::BattleNet => {
+                crate::logger::log_msg(
+                    "WARN",
+                    "Account",
+                    &format!("宿主正忙，跳过新账号的可选画质快照：{error}"),
+                );
+                None
+            }
+            Err(error) => return Err(error),
         };
         let staged = sibling_with_suffix(&dir, ".tmp")?;
         let backup = sibling_with_suffix(&dir, ".bak")?;
         remove_path_if_exists(&staged)?;
         std::fs::create_dir_all(&staged)?;
         let mut account = account.clone();
-        if let Some(saved_games_directory) = context.installation.saved_games_directory.as_deref() {
+        if let Some(saved_games_directory) = context
+            .installation
+            .saved_games_directory
+            .as_deref()
+            .filter(|_| host_runtime_lease.is_some())
+        {
             match copy_system_settings_to_account_if_available(saved_games_directory, &staged) {
                 Ok(copied) => account.has_customized_settings = copied,
                 Err(error) => crate::logger::log_msg(
@@ -448,7 +475,7 @@ impl AccountCreationRepository for AccountCreationAdapter<'_> {
                     &format!("创建账号时跳过可选 Settings.json 快照: {error}"),
                 ),
             }
-        } else {
+        } else if host_runtime_lease.is_some() {
             crate::logger::log_msg(
                 "WARN",
                 "Account",
@@ -583,6 +610,11 @@ impl AccountManager {
         }
         let content = std::fs::read_to_string(&path)?;
         let mut meta: AccountMeta = serde_json::from_str(&content)?;
+        if !meta.id.eq_ignore_ascii_case(id) {
+            return Err(AppError::ConfigReadError(format!(
+                "账号配置 ID 与目录不一致：{id}"
+            )));
+        }
 
         // --- 兼容性适配 ---
         // 仅当 mod_list 为空（旧版本单 mod 格式）时，将 mod_args 迁移到 mod_list
@@ -695,18 +727,12 @@ pub(crate) fn copy_system_settings_to_account_if_available(
     account_dir: &Path,
 ) -> Result<bool, AppError> {
     let src = saved_games_path.join("Settings.json");
+    crate::infrastructure::launch_settings::recover(&src)?;
     if !src.is_file() {
         return Ok(false);
     }
 
-    let content = std::fs::read_to_string(&src)?;
-    let settings: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&content)?;
-    if settings.is_empty() {
-        return Err(AppError::ConfigReadError(format!(
-            "系统 Settings.json 为空: {}",
-            src.display()
-        )));
-    }
+    let (content, _) = crate::infrastructure::launch_settings::read_settings(&src)?;
     std::fs::create_dir_all(account_dir)?;
     std::fs::write(account_dir.join("Settings.json"), content)?;
     Ok(true)
@@ -730,9 +756,10 @@ pub(crate) fn copy_account_settings_to_system(
         )));
     }
 
-    std::fs::copy(&src, saved_games_path.join("Settings.json"))
-        .map_err(|e| AppError::FileError(format!("复制 Settings.json 失败: {}", e)))?;
-    Ok(())
+    crate::infrastructure::launch_settings::copy_private_to_system(
+        &src,
+        &saved_games_path.join("Settings.json"),
+    )
 }
 
 struct AccountDeletionTransactionAdapter<'a> {
@@ -965,6 +992,7 @@ pub fn create_account(
     state: tauri::State<'_, SharedState>,
     nickname: String,
     auth_mode: Option<String>,
+    steam_login: Option<String>,
     region: Option<String>,
     token: Option<String>,
     allow_pending_token: Option<bool>,
@@ -976,14 +1004,13 @@ pub fn create_account(
         .snapshot()
         .ok_or_else(|| AppError::ConfigReadError("尚未完成首次配置".to_string()))?;
 
-    let edition = LaunchContext::for_draft(
+    let context = LaunchContext::for_draft(
         &cfg,
         region.as_deref(),
         auth_mode.as_deref(),
         ContextPurpose::LaunchGame,
-    )?
-    .installation
-    .edition;
+    )?;
+    let edition = context.installation.edition;
     let cn = edition == crate::domain::account::ClientEdition::Cn;
     if cn {
         if cfg.cn_battle_net_path.trim().is_empty() {
@@ -1001,32 +1028,50 @@ pub fn create_account(
     } else {
         &cfg.global_saved_games_path
     };
-    let cfg = if saved.trim().is_empty() {
-        let detected = if cn {
+    let detected_saved = if saved.trim().is_empty() {
+        if cn {
             super::global_config::detection::detect_saved_games_path()
         } else {
             super::global_config::detection::detect_global_saved_games_path()
-        };
-        if let Some(path) = detected {
-            super::global_config::mutate_loaded_global_config(state.inner(), &app, |current| {
+        }
+    } else {
+        None
+    };
+    let steam_directory = (context.auth_mode == AuthMode::Steam
+        && cfg.global_game_path.trim().is_empty())
+    .then(|| {
+        context
+            .installation
+            .game_directory
+            .to_string_lossy()
+            .into_owned()
+    });
+    let cfg = if detected_saved.is_some() || steam_directory.is_some() {
+        super::global_config::mutate_loaded_global_config(state.inner(), &app, |current| {
+            let mut changed = false;
+            if let Some(path) = detected_saved {
                 let saved = if cn {
                     &mut current.cn_saved_games_path
                 } else {
                     &mut current.global_saved_games_path
                 };
-                if !saved.trim().is_empty() {
-                    return Ok(false);
+                if saved.trim().is_empty() {
+                    *saved = path;
+                    changed = true;
                 }
-                *saved = path;
-                Ok(true)
-            })?;
-            state
-                .configuration()
-                .snapshot()
-                .ok_or_else(|| AppError::ConfigReadError("全局配置尚未加载".into()))?
-        } else {
-            cfg
-        }
+            }
+            if let Some(path) = steam_directory {
+                if current.global_game_path.trim().is_empty() {
+                    current.global_game_path = path;
+                    changed = true;
+                }
+            }
+            Ok(changed)
+        })?;
+        state
+            .configuration()
+            .snapshot()
+            .ok_or_else(|| AppError::ConfigReadError("全局配置尚未加载".into()))?
     } else {
         cfg
     };
@@ -1047,6 +1092,7 @@ pub fn create_account(
     .create(CreateAccountRequest {
         display_name: nickname,
         auth_mode,
+        steam_login,
         token,
         allow_pending_token: allow_pending_token.unwrap_or(false),
         region,
@@ -2829,6 +2875,7 @@ fn run_bnet_initialization_transaction(
     let battle_net_path = context.battle_net_executable()?.to_path_buf();
     let battle_net_identity = battle_net_path.to_string_lossy().into_owned();
 
+    let mut login_receipt = None;
     let primary_result = (|| -> Result<PendingAccountSnapshot, AppError> {
         emit("clean", "running", "正在清理 Battle.net 与 Agent 进程");
         kill_processes_by_name(&["Battle.net.exe", "Agent.exe"])?;
@@ -2837,18 +2884,15 @@ fn run_bnet_initialization_transaction(
 
         if !cfg.browser_path.is_empty() && !cfg.browser_type.is_empty() {
             emit("browser", "running", "正在启动该账号的独立浏览器配置");
-            #[cfg(target_os = "windows")]
-            let before_hwnds = crate::infrastructure::system::collect_chrome_windows();
-
-            match crate::commands::browser::launch_browser_for_account_impl(
+            match super::browser::open_profile_window(
                 &cfg,
                 &cfg.browser_path,
                 account_id,
+                None,
+                true,
             ) {
-                Ok(()) => {
-                    #[cfg(target_os = "windows")]
-                    crate::infrastructure::system::bring_browser_login_to_foreground(before_hwnds);
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                Ok(receipt) => {
+                    login_receipt = receipt;
                     emit("browser", "ok", "浏览器已启动");
                 }
                 Err(error) => {
@@ -2942,8 +2986,8 @@ fn run_bnet_initialization_transaction(
 
     // 成功、失败、取消都在租约释放前收尾，避免认证状态泄漏给下一个账号。
     let cleanup_result = cleanup_after_snapshot();
-    if cfg.auto_close_browser && !cfg.browser_type.is_empty() {
-        kill_browser_processes_blocking(&cfg.browser_type);
+    if let Some(receipt) = login_receipt {
+        crate::infrastructure::login_window::close(&receipt);
     }
 
     let result = match (primary_result, cleanup_result) {
@@ -4243,76 +4287,6 @@ pub fn enforce_single_instance(config_path: &Path) -> Result<(), AppError> {
     }
     Ok(())
 }
-
-fn kill_browser_processes_blocking(_browser_type: &str) {
-    close_browser_login_windows();
-}
-
-#[cfg(target_os = "windows")]
-fn is_browser_process(pid: u32) -> bool {
-    use sysinfo::System;
-    let mut sys = System::new();
-    let sys_pid = sysinfo::Pid::from(pid as usize);
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sys_pid]));
-    if let Some(proc) = sys.process(sys_pid) {
-        let name = proc.name().to_string_lossy().to_lowercase();
-        return name.contains("chrome") || name.contains("msedge");
-    }
-    false
-}
-
-/// 强制杀掉指定浏览器 Profile 的进程，以自动关闭在初始化/重置中打开的配置浏览器
-#[cfg(target_os = "windows")]
-pub(crate) fn close_browser_login_windows() {
-    // 方案 B：使用原生 Win32 EnumWindows + WM_CLOSE 替代不稳定的 PowerShell 发送按键
-    extern "system" {
-        fn EnumWindows(
-            lpEnumFunc: unsafe extern "system" fn(hwnd: isize, lparam: isize) -> i32,
-            lparam: isize,
-        ) -> i32;
-        fn GetWindowTextW(hWnd: isize, lpString: *mut u16, nMaxCount: i32) -> i32;
-        fn GetClassNameW(hWnd: isize, lpClassName: *mut u16, nMaxCount: i32) -> i32;
-        fn GetWindowThreadProcessId(hWnd: isize, lpdwProcessId: *mut u32) -> u32;
-        fn PostMessageW(hWnd: isize, Msg: u32, wParam: usize, lParam: isize) -> i32;
-    }
-
-    const WM_CLOSE: u32 = 0x0010;
-
-    unsafe extern "system" fn close_bnet_window_callback(hwnd: isize, _lparam: isize) -> i32 {
-        let mut title = [0u16; 512];
-        let len = GetWindowTextW(hwnd, title.as_mut_ptr(), 512);
-        if len > 0 {
-            let title_str = String::from_utf16_lossy(&title[..len as usize]).to_lowercase();
-            if title_str.contains("battle.net")
-                || title_str.contains("blizzard")
-                || title_str.contains("战网")
-                || title_str.contains("暴雪")
-            {
-                let mut class_name = [0u16; 256];
-                let class_len = GetClassNameW(hwnd, class_name.as_mut_ptr(), 256);
-                if class_len > 0 {
-                    let class_str = String::from_utf16_lossy(&class_name[..class_len as usize]);
-                    if class_str == "Chrome_WidgetWin_1" {
-                        let mut pid = 0u32;
-                        GetWindowThreadProcessId(hwnd, &mut pid);
-                        if pid != 0 && is_browser_process(pid) {
-                            // 发送 WM_CLOSE 消息给浏览器窗口
-                            let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                        }
-                    }
-                }
-            }
-        }
-        1 // 继续枚举
-    }
-
-    unsafe {
-        EnumWindows(close_bnet_window_callback, 0);
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn close_browser_login_windows() {}
 
 #[tauri::command]
 pub fn focus_game_window(

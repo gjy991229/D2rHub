@@ -369,15 +369,24 @@ pub async fn fetch_index(
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .filter(|v| validate(v).is_ok());
-    let first = preference(app, state).await?;
-    let second = if first == "gitee" { "github" } else { "gitee" };
-    // Both small indices are checked so a lagging reachable mirror cannot hide a
-    // newer release. Neither request depends on the other platform succeeding.
-    let (a, b) = tokio::join!(index_body(&first, kind), index_body(second, kind));
-    let best = choose_indices(best, [a, b], validate)?;
+    let best = fetch_online_index(app, state, kind, best, validate).await?;
     save_json(&path, &best)?;
     Ok(best)
 }
+
+pub(crate) async fn fetch_online_index(
+    app: &tauri::AppHandle,
+    state: &SharedState,
+    kind: &str,
+    anchor: Option<Value>,
+    validate: impl Fn(&Value) -> Result<(), String>,
+) -> Result<Value, String> {
+    let first = preference(app, state).await?;
+    let second = if first == "gitee" { "github" } else { "gitee" };
+    let (a, b) = tokio::join!(index_body(&first, kind), index_body(second, kind));
+    choose_indices(anchor, [a, b], validate)
+}
+
 fn choose_indices(
     anchor: Option<Value>,
     results: [Result<Value, String>; 2],

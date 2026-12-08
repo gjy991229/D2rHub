@@ -1,6 +1,6 @@
 [package]
 name = "d2rhub"
-version = "0.9.124"
+version = "0.9.125-beta.1"
 description = "Diablo II Resurrected Multi-Account Manager"
 authors = ["D2RHub"]
 edition = "2021"
@@ -70,6 +70,8 @@ semver = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
+steamlocate = "2.1"
+keyvalues-serde = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38.2"

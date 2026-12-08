@@ -22,7 +22,7 @@ const zh = {
   created: "账号已添加", updated: "Token 已更新", migrated: "已迁移为 Token 直启", cancelled: "正在取消并清理…",
   bnetProgress: "请在打开的战网窗口中完成登录，Hub 会自动保存认证快照。", failed: "初始化未完成，请取消后重试。",
   createError: "创建账号失败", updateError: "更新账号配置失败", initError: "账号初始化失败", loginError: "打开登录页面失败", missingAccount: "Token 账号尚未创建", invalidToken: "未找到完整 Token，请粘贴包含 ST=… 的完整链接。",
-  cnOnly: "国际服仅支持 Token 直启", bnetPathError: "请先配置国服 Battle.net.exe，再使用战网认证。", cleanupPending: "取消请求已发送，后台完成清理后会删除未完成账号。",
+  cnOnly: "国际服战网账号请使用 Token 直启，Steam 账号请从 Steam 添加", bnetPathError: "请先配置国服 Battle.net.exe，再使用战网认证。", cleanupPending: "取消请求已发送，后台完成清理后会删除未完成账号。",
 };
 
 type AccountInitCopy = { [K in keyof typeof zh]: typeof zh[K] extends string[] ? string[] : string };

@@ -11,6 +11,7 @@ import type { AccountMeta, LaunchProgress } from "../../store/types";
 import {
   firstConfiguredRegion,
   hasConfiguredPathsForRegion,
+  existingAccountRegion,
   requiresTokenMigration,
   type AccountRegion,
 } from "../../utils/regionPaths";
@@ -22,6 +23,7 @@ import {
 } from "../../utils/accountInitLifecycle";
 import { extractBattleNetToken } from "../../utils/battleNetToken";
 import { accountInitCopy } from "./accountInitCopy";
+import { SteamAccountDialog } from "./SteamAccountDialog";
 import "./accountInit.css";
 
 interface Props {
@@ -77,6 +79,7 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
   const [completedSteps, setCompletedSteps] = useState<Set<InitStep>>(new Set());
   const [accountId, setAccountId] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  const [addingSteam, setAddingSteam] = useState(false);
   const [nickname, setNickname] = useState("");
   const [authMode, setAuthMode] = useState<"bnet" | "token">("token");
   const [region, setRegion] = useState<AccountRegion>("CN");
@@ -97,7 +100,8 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
   const createdAccountIdRef = useRef("");
   const activeInitializationRef = useRef<Promise<void> | null>(null);
   const cancellingRef = useRef(false);
-  const configuredBrowserOpenedRef = useRef(false);
+  const loginReceiptRef = useRef<string | null>(null);
+  const regionSelectionPending = useRef(false);
   // 待完成账号的创建与提交都是异步的：ref 守卫保证同一帧内的重复点击不会创建第二个账号。
   const tokenAccountCreatingRef = useRef(false);
   const tokenSubmittingRef = useRef(false);
@@ -132,32 +136,32 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
     if (open && (!wizardOpenRef.current || wizardTargetRef.current !== target)) {
       wizardSessionRef.current += 1;
       finishedSessionRef.current = null;
+      setAddingSteam(false);
+      const previousReceipt = loginReceiptRef.current;
+      loginReceiptRef.current = null;
+      if (previousReceipt) void invokeCommand("kill_browser_processes", { receipt: previousReceipt }).catch(() => {});
       wizardTargetRef.current = target;
       tokenAccountCreatingRef.current = false;
       tokenSubmittingRef.current = false;
       setError(null);
       setCurrentStep("input_nickname");
       setCompletedSteps(new Set());
+      const existing = updateAccount || reinitializeAccount;
+      const savedRegion = existingAccountRegion(existing?.region, config);
+      regionSelectionPending.current = Boolean(existing && !savedRegion);
       if (updateAccount) {
         setAccountId(updateAccount.id);
         accountIdRef.current = updateAccount.id;
         setNickname(updateAccount.display_name || updateAccount.id);
         setAuthMode("token");
-        let initialRegion: "CN" | "KR" | "NA" | "EU" = "CN";
-        if (updateAccount.region === "Global") {
-          initialRegion = "KR";
-        } else if (["CN", "KR", "NA", "EU"].includes(updateAccount.region as string)) {
-          initialRegion = updateAccount.region as "CN" | "KR" | "NA" | "EU";
-        } else if (!updateAccount.region?.trim()) {
-          initialRegion = firstConfiguredRegion(config, "token") || "CN";
-        }
+        const initialRegion = savedRegion ?? firstConfiguredRegion(config, "token") ?? "CN";
         setRegion(initialRegion);
         setToken("");
         const initialLocale = initialRegion === "CN" ? "zhCN" : initialRegion === "KR" ? "zhTW" : "enUS";
         setLanguage(updateAccount.language || initialLocale);
         setVoicelanguage(updateAccount.voicelanguage || initialLocale);
         setNicknameLocked(true);
-        setTokenWizard("token_guide");
+        setTokenWizard(savedRegion ? "token_guide" : "token_nick");
       } else if (reinitializeAccount) {
         // 重新初始化以 Battle.net 客户端事务为主；若调用方误把 Token 账号交进来，
         // 则退化为“更新 Token”的登录页步骤，而不是渲染出空白向导。
@@ -167,11 +171,11 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
         setNickname(reinitializeAccount.display_name || reinitializeAccount.id);
         setAuthMode(reinitializeIsToken ? "token" : "bnet");
         setToken("");
-        setRegion(reinitializeAccount.region === "Global" ? "KR" : (reinitializeAccount.region as AccountRegion) || "CN");
+        setRegion(savedRegion ?? firstConfiguredRegion(config, reinitializeIsToken ? "token" : "bnet") ?? "CN");
         setLanguage(reinitializeAccount.language || "zhCN");
         setVoicelanguage(reinitializeAccount.voicelanguage || "zhCN");
         setNicknameLocked(!reinitializeIsToken);
-        setTokenWizard(reinitializeIsToken ? "token_guide" : "token_nick");
+        setTokenWizard(reinitializeIsToken && savedRegion ? "token_guide" : "token_nick");
       } else {
         setAccountId("");
         accountIdRef.current = "";
@@ -194,10 +198,14 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
       createdAccountIdRef.current = "";
       activeInitializationRef.current = null;
       cancellingRef.current = false;
-      configuredBrowserOpenedRef.current = false;
     }
     // Refreshes of the config or account list must not erase an in-progress form.
-    if (!open && wizardOpenRef.current) wizardSessionRef.current += 1;
+    if (!open && wizardOpenRef.current) {
+      wizardSessionRef.current += 1;
+      const receipt = loginReceiptRef.current;
+      loginReceiptRef.current = null;
+      if (receipt) void invokeCommand("kill_browser_processes", { receipt }).catch(() => {});
+    }
     wizardOpenRef.current = open;
   }, [open, updateAccount, reinitializeAccount, config?.cn_battle_net_path, config?.cn_game_path, config?.cn_saved_games_path, config?.global_game_path, config?.global_saved_games_path]);
 
@@ -261,9 +269,9 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
 
   // Keep browser guidance inside the wizard; closed sessions must never open a page.
   useEffect(() => {
-    if (!open || tokenWizard !== "token_guide") return;
+    if (!open || tokenWizard !== "token_guide" || regionSelectionPending.current || accountIdRef.current !== accountId) return;
     void tokenOpenGuide();
-  }, [open, tokenWizard]);
+  }, [open, tokenWizard, accountId]);
 
   useEffect(() => {
     if (!open) return;
@@ -294,10 +302,11 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
         isUpdating: Boolean(updateAccount || reinitializeAccount),
         createdAccountId: createdAccountIdRef.current,
       });
-      const browserWasOpened = configuredBrowserOpenedRef.current;
+      const receipt = loginReceiptRef.current;
+      loginReceiptRef.current = null;
       const cleanupAfterInitialization = async () => {
-        if (browserWasOpened && config?.auto_close_browser && config.browser_type) {
-          await invokeCommand("kill_browser_processes", { browserType: config.browser_type }).catch(() => {});
+        if (receipt) {
+          await invokeCommand("kill_browser_processes", { receipt }).catch(() => {});
         }
         if (id) {
           await deleteAccount(id);
@@ -421,7 +430,12 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
     }
     if (region !== "CN") setAuthMode("token");
     setError(null);
-    setTokenWizard("token_auth");
+    if (regionSelectionPending.current && (updateAccount || reinitializeAccount?.auth_mode === "token")) {
+      regionSelectionPending.current = false;
+      setTokenWizard("token_guide");
+    } else {
+      setTokenWizard("token_auth");
+    }
   };
 
   const tokenStepAuthNext = async () => {
@@ -504,16 +518,18 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
       if (config?.browser_path && config?.browser_type) {
         const accountId = accountIdRef.current;
         if (!accountId) throw new Error(copy.missingAccount);
-        await invokeCommand("open_token_login_url", { accountId, url: getTokenUrl(region) });
+        const receipt = await invokeCommand<string | null>("open_token_login_url", { accountId, url: getTokenUrl(region) });
         if (session !== wizardSessionRef.current || !wizardOpenRef.current) {
           // A browser opened after cancellation belongs to the old session;
           // reclaim it here because cancellation could not observe it yet.
-          if (config.auto_close_browser) {
-            await invokeCommand("kill_browser_processes", { browserType: config.browser_type }).catch(() => {});
+          if (receipt) {
+            await invokeCommand("kill_browser_processes", { receipt }).catch(() => {});
           }
           return;
         }
-        configuredBrowserOpenedRef.current = true;
+        const previous = loginReceiptRef.current;
+        loginReceiptRef.current = receipt;
+        if (previous) await invokeCommand("kill_browser_processes", { receipt: previous }).catch(() => {});
         await sleep(1200);
         if (session !== wizardSessionRef.current || !wizardOpenRef.current) return;
         await invokeCommand("bring_self_to_foreground").catch(() => {});
@@ -578,6 +594,9 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
 
       }
       if (session !== wizardSessionRef.current) return;
+      const receipt = loginReceiptRef.current;
+      loginReceiptRef.current = null;
+      if (receipt) void invokeCommand("kill_browser_processes", { receipt }).catch(() => {});
       onDone(id);
       onClose();
       if (updateAccount) {
@@ -610,6 +629,9 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
   const regionLabel = regions.find(item => item.value === region)?.label || region;
   const locales = [{ value: "zhCN", label: "简体中文" }, { value: "zhTW", label: "繁體中文" }, { value: "enUS", label: "English" }];
 
+  if (open && addingSteam && !existingAccount) {
+    return <SteamAccountDialog en={en} initialAlias={nickname} initialRegion={region} onBack={() => setAddingSteam(false)} onClose={onClose} onDone={onDone} />;
+  }
   return (
     <Modal open={open} onClose={handleClose} dismissible={!tokenSubmitting && currentStep !== "done"}
       closeOnContextMenu closeOnBackdropClick={false}
@@ -625,7 +647,7 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
             : bnetRunning ? null
             : connecting ? <Button variant="primary" size="sm" loading={tokenSubmitting} disabled={!extractBattleNetToken(token)} onClick={() => void tokenStepPasteNext()}>{tokenSubmitting ? copy.saving : existingAccount ? copy.save : copy.finish}<Check size={14} /></Button>
             : tokenWizard === "token_auth" ? <Button variant="primary" size="sm" loading={tokenAccountCreating} onClick={() => void tokenStepAuthNext()}>{tokenAccountCreating ? copy.creating : authMode === "bnet" ? copy.startBnet : copy.connect}<ArrowRight size={14} /></Button>
-            : <Button variant="primary" size="sm" onClick={tokenStepNickNext}>{copy.next}<ArrowRight size={14} /></Button>}
+            : <Button variant="primary" size="sm" onClick={tokenStepNickNext}>{existingAccount ? copy.connect : copy.next}<ArrowRight size={14} /></Button>}
         </div>
       </div>}
     >
@@ -640,9 +662,12 @@ export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinit
           <h3 ref={headingRef} tabIndex={-1}>{stage === 0 ? copy.profileTitle : stage === 1 ? copy.authTitle : copy.connectTitle}</h3>
           <p>{stage === 0 ? copy.profileDescription : stage === 1 ? copy.authDescription : copy.connectDescription}</p>
         </header>}
+        {(stage === 0 || stage === 1) && !existingAccount && <Button size="sm" variant="secondary" disabled={busy} onClick={() => setAddingSteam(true)}>
+          {en ? "Add a Steam account" : "从 Steam 添加账号"}
+        </Button>}
         {stage === 0 && <div className="account-init-profile">
           <div>
-            <Input id="account-init-nickname" ref={nicknameRef} label={copy.nickname} value={nickname} placeholder={copy.nicknamePlaceholder}
+            <Input id="account-init-nickname" ref={nicknameRef} label={copy.nickname} value={nickname} readOnly={!!existingAccount} placeholder={copy.nicknamePlaceholder}
               aria-describedby="account-init-nickname-hint" onChange={e => { setNickname(e.target.value); setError(null); }}
               onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) tokenStepNickNext(); }} />
             <p id="account-init-nickname-hint" className="account-init-hint">{copy.nicknameHint}</p>

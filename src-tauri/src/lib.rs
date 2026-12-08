@@ -56,11 +56,31 @@ pub(crate) fn activate_application_runtime(app: &tauri::AppHandle) -> Result<boo
     if !config.feature_profile_decided() {
         return Err("尚未选择 D2RHub 使用模式，拒绝激活运行服务".to_string());
     }
+    if let Ok(_lease) = launch_context::HostRuntimeLease::try_acquire(state.inner()) {
+        for directory in [&config.cn_saved_games_path, &config.global_saved_games_path] {
+            let dir = std::path::Path::new(directory);
+            if dir.is_absolute() && dir.is_dir() {
+                if let Err(error) =
+                    infrastructure::launch_settings::recover(&dir.join("Settings.json"))
+                {
+                    logger::log_msg("WARN", "Launch", &format!("恢复游戏设置失败：{error}"));
+                }
+            }
+        }
+    }
     mod_resources::recover_updates(app, state.inner())?;
     mod_catalog::recover_before_launch(state.inner(), app)?;
-    commands::launch_scheme_recovery::recover(state.inner()).map_err(|error| error.to_string())?;
-    commands::launch_scheme_recovery::recover_processes(state.inner(), app)
-        .map_err(|error| error.to_string())?;
+    if let Err(error) = commands::launch_scheme_recovery::recover(state.inner()) {
+        state.scheme_recovery_pending.store(true, Ordering::Release);
+        logger::report_background_error(
+            "Launch",
+            &format!("上次方案未完成恢复，可继续按账号默认设置启动：{error}"),
+        );
+    } else if let Err(error) =
+        commands::launch_scheme_recovery::recover_processes(state.inner(), app)
+    {
+        logger::report_background_error("Launch", &format!("未能恢复上次方案的进程信息：{error}"));
+    }
     // Complete recovery before optional version synchronization; both own the Mod lease.
     hub_mod_settings::synchronize_installed(state.inner());
     // Internal window creation uses the same activation gate as commands.
@@ -277,6 +297,7 @@ pub fn run() {
             commands::global_config::save_theme,
             commands::global_config::detection::detect_saved_games_path,
             commands::global_config::detection::detect_global_saved_games_path,
+            infrastructure::steam::get_steam_installation,
             commands::global_config::check_saved_games_settings,
             commands::global_config::validate_config_path_selection,
             commands::global_config::detection::detect_program_data_agent_path,
