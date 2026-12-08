@@ -811,6 +811,16 @@ fn capture_loop(
         "activity:{}:{}:{started_at}",
         config.source_id, config.target_pid
     );
+    let _live_recording = config
+        .tracking_enabled
+        .then(|| {
+            crate::stats::protect_recording(
+                &app.state::<crate::state::SharedState>().app_data_dir,
+                &journey,
+                &config.source_id,
+            )
+        })
+        .transpose()?;
     let (seconds, drops) = crate::stats::resume_activity(
         &app.state::<crate::state::SharedState>().app_data_dir,
         &journey,
@@ -958,7 +968,7 @@ fn capture_loop(
             }
             let mut detections = detector.push(&chunk);
             detections.sort_by_key(|detection| detection.start_frame);
-            let was_timing = tracker.snapshot().is_timing;
+            let was_timing = tracker.is_timing();
             let mut location_changed = false;
             if config.tracking_enabled {
                 for detection in &detections {
@@ -975,7 +985,7 @@ fn capture_loop(
                 if let Err(error) = flush_visits(&mut pending_visits) {
                     crate::logger::log_msg("ERROR", "CombatTime", &error);
                 }
-                if location_changed || (was_timing && !tracker.snapshot().is_timing) {
+                if location_changed || (was_timing && !tracker.is_timing()) {
                     drop_gate.clear();
                 }
                 emit_tracking_snapshot(&app, &tracker.snapshot());
