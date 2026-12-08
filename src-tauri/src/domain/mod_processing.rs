@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub(crate) const AUDIO_TELEMETRY_FEATURE_ID: &str = "audio_telemetry";
-pub(crate) const AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION: u32 = 9;
+pub(crate) const AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION: u32 = 10;
 pub(crate) const COMBAT_TIME_AUDIO_RECIPE_VERSION: u32 = 8;
 pub(crate) const IN_GAME_ROOM_TOOLS_FEATURE_ID: &str = "in_game_room_tools";
 pub(crate) const IN_GAME_ROOM_TOOLS_FEATURE_RECIPE_VERSION: u32 = 33;
@@ -577,7 +577,13 @@ fn validate_audio_feature_fingerprint(
     if parts.len() != 5
         || !matches!(
             parts[0],
-            "audio-v4" | "audio-v5" | "audio-v6" | "audio-v7" | "audio-v8" | "audio-v9"
+            "audio-v4"
+                | "audio-v5"
+                | "audio-v6"
+                | "audio-v7"
+                | "audio-v8"
+                | "audio-v9"
+                | "audio-v10"
         )
         || parts[1] != expected_protocol
         || !matches!(
