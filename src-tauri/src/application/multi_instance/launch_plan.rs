@@ -27,7 +27,7 @@ pub struct LaunchAccountOverrides {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LaunchAccountEntry {
     pub account_id: String,
-    pub overrides: LaunchAccountOverrides,
+    pub overrides: Option<LaunchAccountOverrides>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +68,11 @@ impl LaunchBatchPlan {
                 LaunchOrchestrator::validate_account_ids(&account_ids)?;
                 let overrides_by_account = entries
                     .into_iter()
-                    .map(|entry| (entry.account_id, entry.overrides))
+                    .filter_map(|entry| {
+                        entry
+                            .overrides
+                            .map(|overrides| (entry.account_id, overrides))
+                    })
                     .collect::<HashMap<_, _>>();
                 (account_ids, overrides_by_account)
             }
@@ -88,10 +92,6 @@ impl LaunchBatchPlan {
 
     pub fn is_empty(&self) -> bool {
         self.account_ids.is_empty()
-    }
-
-    pub fn has_overrides(&self) -> bool {
-        !self.overrides_by_account.is_empty()
     }
 
     pub fn override_for(&self, account_id: &str) -> Option<&LaunchAccountOverrides> {
@@ -193,10 +193,10 @@ fn apply_account_overrides(
         }
         if saved != current
             && crate::domain::account::AuthMode::parse(account.auth_mode.as_deref())?
-                != crate::domain::account::AuthMode::Token
+                == crate::domain::account::AuthMode::BattleNet
         {
             return Err(AppError::ConfigReadError(
-                "战网账号区服已变化，请重新编辑方案；仅 Token 账号支持独立区服".into(),
+                "战网账号区服已变化，请重新编辑方案".into(),
             ));
         }
         if !snapshot.game_settings.is_empty() {
@@ -346,11 +346,11 @@ mod tests {
             Some(vec![
                 LaunchAccountEntry {
                     account_id: id.to_string(),
-                    overrides: overrides(),
+                    overrides: Some(overrides()),
                 },
                 LaunchAccountEntry {
                     account_id: id.to_ascii_uppercase(),
-                    overrides: overrides(),
+                    overrides: Some(overrides()),
                 },
             ]),
         )
@@ -363,7 +363,7 @@ mod tests {
             None,
             Some(vec![LaunchAccountEntry {
                 account_id: "acount1".to_string(),
-                overrides: overrides(),
+                overrides: Some(overrides()),
             }]),
         )
         .unwrap();
@@ -388,7 +388,7 @@ mod tests {
             None,
             Some(vec![LaunchAccountEntry {
                 account_id: "acount1".to_string(),
-                overrides: removed_mod,
+                overrides: Some(removed_mod),
             }]),
         )
         .unwrap();
@@ -426,7 +426,7 @@ mod tests {
             None,
             Some(vec![LaunchAccountEntry {
                 account_id: "acount1".into(),
-                overrides: transient,
+                overrides: Some(transient),
             }]),
         )
         .unwrap();

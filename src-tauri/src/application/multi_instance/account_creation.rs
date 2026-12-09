@@ -10,6 +10,7 @@ use super::{
 pub struct CreateAccountRequest {
     pub display_name: String,
     pub auth_mode: Option<String>,
+    pub steam_login: Option<String>,
     pub token: Option<String>,
     pub allow_pending_token: bool,
     pub region: Option<String>,
@@ -66,6 +67,21 @@ impl<'a> AccountCreationService<'a> {
         account.region = Some(resolved.game_region.canonical().to_string());
 
         match resolved.auth_mode {
+            AuthMode::Steam => {
+                if request.token.is_some() {
+                    return Err(AppError::ConfigReadError(
+                        "Steam 账号不接受战网 Token".into(),
+                    ));
+                }
+                let login = request
+                    .steam_login
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(|| AppError::ConfigReadError("请选择 Steam 登录账号".into()))?;
+                account.steam_login = Some(login.to_owned());
+                account.initialized = true;
+            }
             AuthMode::Token => {
                 let plaintext = request
                     .token
@@ -259,6 +275,27 @@ mod tests {
             Some("2026-09-01T00:00:00Z")
         );
         assert!(account_leases.is_empty());
+    }
+
+    #[test]
+    fn steam_account_keeps_its_login_separate_from_the_local_name() {
+        let repository = FakeRepository::new(None);
+        let catalog = AccountCatalogLeaseManager::default();
+        let accounts = AccountLeaseManager::default();
+        service(&repository, &catalog, &accounts)
+            .create(CreateAccountRequest {
+                display_name: "我的主号".into(),
+                auth_mode: Some("steam".into()),
+                steam_login: Some("alpha".into()),
+                region: Some("Asia".into()),
+                ..CreateAccountRequest::default()
+            })
+            .unwrap();
+        let created = repository.created.lock().unwrap();
+        assert_eq!(created[0].steam_login.as_deref(), Some("alpha"));
+        assert_eq!(created[0].display_name, "我的主号");
+        assert!(created[0].initialized);
+        assert!(created[0].token.is_none());
     }
 
     #[test]

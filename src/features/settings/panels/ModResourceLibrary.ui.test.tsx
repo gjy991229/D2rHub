@@ -32,14 +32,16 @@ const resourceTask = (overrides: Partial<TaskSnapshot> = {}): TaskSnapshot => ({
 beforeEach(() => { subscribe.mockReset().mockResolvedValue(() => {}); invoke.mockReset(); picker.mockReset(); invoke.mockImplementation(async (cmd: string) => cmd === "get_mod_resources" ? state() : { path: "C:\\User\\tools\\processor.exe" }); });
 afterEach(cleanup);
 describe("Mod resources", () => {
-  it.each([[false, "当前已是最新版"], [true, "更新 Mod"]] as const)("allows replacing an installed Mod with update=%s", async (updateAvailable, label) => {
+  it.each([[false, "重新下载并覆盖"], [true, "更新 Mod"]] as const)("allows replacing an installed Mod with update=%s", async (updateAvailable, label) => {
     const data = { ...state(), game_data_version: "99999", mods: [{ id: "LiteHub", installed_version: "r1", update_available: updateAvailable, protected: true, reason_code: "replace_available" }] };
-    invoke.mockImplementation(async cmd => cmd === "get_mod_resources" ? data : { path: "D:\\Game\\mods\\LiteHub" });
+    const backup = "D:/Game/mods/.d2rhub-resource-backup-previous";
+    invoke.mockImplementation(async cmd => cmd === "get_mod_resources" ? data : { backup_path: backup, path: "D:\\Game\\mods\\LiteHub" });
     render(<ModResourceLibrary edition="CN" en={false} />);
     const button = await screen.findByRole("button", { name: label });
     expect((button as HTMLButtonElement).disabled).toBe(false);
     await userEvent.click(button);
     expect(invoke).toHaveBeenCalledWith("install_mod_resource", expect.objectContaining({ resourceId: "LiteHub" }));
+    expect(await screen.findByText(backup)).toBeTruthy();
   });
 
   it("orders Mods by memory reference and hides technical installation details", async () => {

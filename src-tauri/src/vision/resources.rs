@@ -1,4 +1,5 @@
 //! Only this small manifest is embedded. Models, dictionary metadata and ORT are downloaded.
+use crate::infrastructure::verified_file::LockedFile;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -27,17 +28,21 @@ pub struct PackageStatus {
     pub path: PathBuf,
 }
 
-fn local_manifest(root: &Path) -> Result<Manifest, String> {
-    let mut manifest: Manifest =
+static AUTHENTICATED_MANIFEST: parking_lot::Mutex<Option<Manifest>> = parking_lot::Mutex::new(None);
+
+fn pinned_manifest() -> Result<Manifest, String> {
+    let manifest =
         serde_json::from_str(include_str!("../../../resources/vision-resources-v1.json"))
             .map_err(err)?;
     validate(&manifest)?;
-    if let Ok(bytes) = fs::read(root.join("manifest.json")) {
-        if let Ok(cached) = serde_json::from_slice(&bytes) {
-            adopt_newer_compatible_manifest(&mut manifest, cached);
-        }
-    }
     Ok(manifest)
+}
+
+fn trusted_manifest() -> Result<Manifest, String> {
+    AUTHENTICATED_MANIFEST
+        .lock()
+        .clone()
+        .map_or_else(pinned_manifest, Ok)
 }
 
 pub fn package_status(root: &Path, refresh: bool) -> Result<PackageStatus, String> {
@@ -48,8 +53,8 @@ pub fn package_status(root: &Path, refresh: bool) -> Result<PackageStatus, Strin
     {
         return Ok(current.clone());
     }
-    let m = local_manifest(root)?;
-    let ready = installed_valid(root, &m);
+    let m = installed_manifest(root)?;
+    let ready = verified_install(root, &m).is_ok();
     let current = PackageStatus {
         ready,
         preparing: false,
@@ -67,17 +72,100 @@ pub fn package_status(root: &Path, refresh: bool) -> Result<PackageStatus, Strin
     Ok(current)
 }
 
-pub(super) fn installed(root: &Path) -> Result<Installed, String> {
-    let manifest = local_manifest(root)?;
-    if !installed_valid(root, &manifest) {
-        return Err(
-            "拼房跟随需要视觉资源，请在 Mod 管理中手动下载，或重新应用跟随模式并确认下载".into(),
-        );
+// Only the elevated publisher-verification path writes this machine-level receipt.
+const RECEIPTS: &str = r"SOFTWARE\D2RHub\VerifiedVisionManifests";
+
+fn manifest_digest(manifest: &Manifest) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(manifest).map_err(err)?)
+    ))
+}
+
+fn remember_manifest(manifest: &Manifest) -> Result<(), String> {
+    if manifest_digest(manifest)? == manifest_digest(&pinned_manifest()?)? {
+        return Ok(());
     }
-    Ok(Installed {
-        model: root.join(format!("{}.onnx", manifest.model.sha256)),
-        runtime: root.join(&manifest.runtime.sha256).join("onnxruntime.dll"),
-    })
+    let (key, _) = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .create_subkey(RECEIPTS)
+        .map_err(err)?;
+    key.set_value(manifest_digest(manifest)?, &1u32)
+        .map_err(err)
+}
+
+fn installed_manifest(root: &Path) -> Result<Manifest, String> {
+    let mut manifest = trusted_manifest()?;
+    if let Ok(bytes) = fs::read(root.join("manifest.json")) {
+        adopt_verified_cache(&mut manifest, &bytes, |digest| {
+            winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+                .open_subkey(RECEIPTS)
+                .and_then(|key| key.get_value::<u32, _>(digest))
+                .ok()
+                == Some(1)
+        })?;
+    }
+    Ok(manifest)
+}
+
+fn adopt_verified_cache(
+    current: &mut Manifest,
+    bytes: &[u8],
+    verified: impl FnOnce(&str) -> bool,
+) -> Result<(), String> {
+    if let Ok(cached) = serde_json::from_slice::<Manifest>(bytes) {
+        if verified(&manifest_digest(&cached)?) {
+            adopt_newer_compatible_manifest(current, cached);
+        }
+    }
+    Ok(())
+}
+
+async fn verify_downloaded_revision(root: &Path) -> Result<Installed, String> {
+    // Migrate legacy installations that do not yet have a machine-level receipt.
+    if !root.join("manifest.json").is_file() {
+        return Err("拼房跟随需要视觉资源，请在 Mod 管理中准备资源包".into());
+    }
+    let remote = fetch_publisher_manifest(&crate::downloads::client()?).await?;
+    let mut manifest = trusted_manifest()?;
+    adopt_newer_compatible_manifest(&mut manifest, remote);
+    let files = verified_install(root, &manifest)?;
+    remember_manifest(&manifest)?;
+    *AUTHENTICATED_MANIFEST.lock() = Some(manifest);
+    Ok(files)
+}
+
+pub(super) async fn status_for_display(
+    root: &Path,
+    refresh: bool,
+) -> Result<PackageStatus, String> {
+    let check_cache = refresh
+        || PACKAGE
+            .lock()
+            .as_ref()
+            .is_none_or(|status| status.path != root);
+    let status = package_status(root, refresh)?;
+    if check_cache && !status.ready && !status.preparing && root.join("manifest.json").is_file() {
+        match verify_downloaded_revision(root).await {
+            Ok(_) => return package_status(root, true),
+            Err(error) => {
+                let mut cache = PACKAGE.lock();
+                if let Some(current) = cache
+                    .as_mut()
+                    .filter(|s| s.path == root && !s.ready && !s.preparing)
+                {
+                    current.message = format!("已发现缓存资源，发布校验未完成：{error}");
+                    return Ok(current.clone());
+                }
+            }
+        }
+    }
+    Ok(status)
+}
+
+pub(super) fn installed(root: &Path) -> Result<Installed, String> {
+    verified_install(root, &installed_manifest(root)?)
+        .or_else(|_| tauri::async_runtime::block_on(verify_downloaded_revision(root)))
 }
 
 fn report(progress: &impl Fn(String), message: String, percent: Option<u8>) {
@@ -120,6 +208,8 @@ pub struct Manifest {
 pub struct Installed {
     pub model: PathBuf,
     pub runtime: PathBuf,
+    _model_lock: LockedFile,
+    _runtime_lock: LockedFile,
 }
 struct PartialFile(PathBuf);
 impl Drop for PartialFile {
@@ -194,32 +284,37 @@ fn valid_file(p: &Path, a: &Asset) -> bool {
         && crate::downloads::digest(p).is_ok_and(|h| h.eq_ignore_ascii_case(&a.sha256))
 }
 
-fn installed_valid(root: &Path, m: &Manifest) -> bool {
-    let model = root.join(format!("{}.onnx", m.model.sha256));
-    let archive = root.join(format!("{}.zip", m.runtime.sha256));
-    let runtime = root.join(&m.runtime.sha256).join("onnxruntime.dll");
-    if !valid_file(&model, &m.model)
-        || !valid_file(&archive, &m.runtime)
-        || crate::resource_install::no_links(&runtime).is_err()
-    {
-        return false;
+fn verified_install(root: &Path, m: &Manifest) -> Result<Installed, String> {
+    let model = LockedFile::open(&root.join(format!("{}.onnx", m.model.sha256))).map_err(err)?;
+    let archive = LockedFile::open(&root.join(format!("{}.zip", m.runtime.sha256))).map_err(err)?;
+    let runtime =
+        LockedFile::open(&root.join(&m.runtime.sha256).join("onnxruntime.dll")).map_err(err)?;
+    if !valid_file(&model.path, &m.model) || !valid_file(&archive.path, &m.runtime) {
+        return Err("视觉资源与发布摘要不符".into());
     }
-    let check = || -> Result<bool, String> {
-        let mut zip = zip::ZipArchive::new(fs::File::open(archive).map_err(err)?).map_err(err)?;
-        let mut entry = zip
-            .by_name(&format!(
-                "onnxruntime-win-x64-{}/lib/onnxruntime.dll",
-                m.runtime.version
-            ))
-            .map_err(err)?;
-        if entry.size() > 128 * 1024 * 1024 {
-            return Ok(false);
-        }
-        let mut expected = Vec::new();
-        entry.read_to_end(&mut expected).map_err(err)?;
-        Ok(fs::read(runtime).map_err(err)? == expected)
-    };
-    check().unwrap_or(false)
+    let mut zip = zip::ZipArchive::new(fs::File::open(&archive.path).map_err(err)?).map_err(err)?;
+    let mut entry = zip
+        .by_name(&format!(
+            "onnxruntime-win-x64-{}/lib/onnxruntime.dll",
+            m.runtime.version
+        ))
+        .map_err(err)?;
+    if entry.size() > 128 * 1024 * 1024
+        || fs::metadata(&runtime.path).map_err(err)?.len() != entry.size()
+    {
+        return Err("视觉运行库大小不符".into());
+    }
+    let mut expected = Vec::new();
+    entry.read_to_end(&mut expected).map_err(err)?;
+    if fs::read(&runtime.path).map_err(err)? != expected {
+        return Err("视觉运行库与发布包不符".into());
+    }
+    Ok(Installed {
+        model: model.path.clone(),
+        runtime: runtime.path.clone(),
+        _model_lock: model,
+        _runtime_lock: runtime,
+    })
 }
 
 fn download_urls<'a>(a: &'a Asset, preferred: &str) -> Vec<&'a str> {
@@ -384,6 +479,25 @@ pub async fn ensure_preferred(
     result
 }
 
+async fn fetch_publisher_manifest(client: &reqwest::Client) -> Result<Manifest, String> {
+    let mut response = client
+        .get(ONLINE)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .map_err(err)?
+        .error_for_status()
+        .map_err(err)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(err)? {
+        if bytes.len() + chunk.len() > 65536 {
+            return Err("视觉清单过大".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice::<Manifest>(&bytes).map_err(err)
+}
+
 async fn ensure_inner(
     root: &Path,
     stop: &AtomicBool,
@@ -399,29 +513,10 @@ async fn ensure_inner(
         .timeout(std::time::Duration::from_secs(180))
         .build()
         .map_err(err)?;
-    let mut manifest = local_manifest(root)?;
+    let mut manifest = installed_manifest(root)?;
     let cache = root.join("manifest.json");
     report(progress, "检查视觉资源版本".into(), None);
-    // A missing release index/offline host may use the pinned, verified manifest.
-    let remote = async {
-        let mut response = client
-            .get(ONLINE)
-            .timeout(std::time::Duration::from_secs(8))
-            .send()
-            .await
-            .map_err(err)?
-            .error_for_status()
-            .map_err(err)?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(err)? {
-            if bytes.len() + chunk.len() > 65536 {
-                return Err("视觉清单过大".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice::<Manifest>(&bytes).map_err(err)
-    }
-    .await;
+    let remote = fetch_publisher_manifest(&client).await;
     if let Ok(remote) = remote {
         // An incompatible future index must not disable the verified cache or
         // the pinned resources this client can still load.
@@ -460,7 +555,11 @@ async fn ensure_inner(
     let runtime_dir = root.join(&manifest.runtime.sha256);
     fs::create_dir_all(&runtime_dir).map_err(err)?;
     crate::resource_install::no_links(&runtime_dir)?;
-    let mut zip = zip::ZipArchive::new(fs::File::open(&archive).map_err(err)?).map_err(err)?;
+    let archive = LockedFile::open(&archive).map_err(err)?;
+    if !valid_file(&archive.path, &manifest.runtime) {
+        return Err("视觉运行库压缩包与发布摘要不符".into());
+    }
+    let mut zip = zip::ZipArchive::new(fs::File::open(&archive.path).map_err(err)?).map_err(err)?;
     // Extract exactly the CPU runtime, never arbitrary archive paths or executables.
     let mut entry = zip
         .by_name(&format!(
@@ -486,9 +585,12 @@ async fn ensure_inner(
             fs::rename(temp, &runtime).map_err(err)?;
         }
     }
+    let files = verified_install(root, &manifest)?;
+    remember_manifest(&manifest)?;
     crate::downloads::save_json(&cache, &manifest)?;
+    *AUTHENTICATED_MANIFEST.lock() = Some(manifest);
     report(progress, "视觉识别资源包已就绪".into(), Some(100));
-    Ok(Installed { model, runtime })
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -510,6 +612,24 @@ mod tests {
         serde_json::from_str(include_str!("../../../resources/vision-resources-v1.json")).unwrap()
     }
 
+    #[test]
+    fn offline_restart_adopts_only_the_previously_verified_revision() {
+        let mut installed = pinned_manifest().unwrap();
+        installed.revision += 1;
+        let receipt = manifest_digest(&installed).unwrap();
+        let mut fresh = pinned_manifest().unwrap();
+        adopt_verified_cache(&mut fresh, &serde_json::to_vec(&installed).unwrap(), |d| {
+            d == receipt
+        })
+        .unwrap();
+        assert_eq!(fresh.revision, installed.revision);
+        installed.revision += 1;
+        adopt_verified_cache(&mut fresh, &serde_json::to_vec(&installed).unwrap(), |d| {
+            d == receipt
+        })
+        .unwrap();
+        assert_ne!(fresh.revision, installed.revision);
+    }
     #[test]
     fn old_manifests_remain_valid_and_owned_mirrors_follow_source_preference() {
         let mut m = pinned();

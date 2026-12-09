@@ -638,6 +638,9 @@ function installIpcMock() {
       case "update_mod_capsule":
       case "delete_mod_capsule":
         return modCapsulePool;
+      case "sync_hub_mod_data_version":
+        hubSettingsVersion = "93854";
+        return { base_mod: (payload as { modName: string }).modName, game_data_version: hubSettingsVersion, etag: hubSettingsVersion, waypoints_supported: (payload as { modName: string }).modName !== "NullHub" };
       case "get_hub_mod_settings":
       case "save_hub_mod_data_version": {
         const args = payload as { modName: string; gameDataVersion?: string };

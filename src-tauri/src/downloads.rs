@@ -369,15 +369,49 @@ pub async fn fetch_index(
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .filter(|v| validate(v).is_ok());
-    let first = preference(app, state).await?;
-    let second = if first == "gitee" { "github" } else { "gitee" };
-    // Both small indices are checked so a lagging reachable mirror cannot hide a
-    // newer release. Neither request depends on the other platform succeeding.
-    let (a, b) = tokio::join!(index_body(&first, kind), index_body(second, kind));
-    let best = choose_indices(best, [a, b], validate)?;
+    let best = fetch_online_index(app, state, kind, best, validate).await?;
     save_json(&path, &best)?;
     Ok(best)
 }
+
+pub(crate) async fn fetch_online_index(
+    app: &tauri::AppHandle,
+    state: &SharedState,
+    kind: &str,
+    anchor: Option<Value>,
+    validate: impl Fn(&Value) -> Result<(), String>,
+) -> Result<Value, String> {
+    let first = preference(app, state).await?;
+    let second = if first == "gitee" { "github" } else { "gitee" };
+    let (a, b) = tokio::join!(index_body(&first, kind), index_body(second, kind));
+    if kind == "resources" {
+        // Reissued Mods may reuse a revision. Prefer the configured mirror on ties.
+        let mut selected = None::<Value>;
+        let mut errors = Vec::new();
+        for response in [a, b] {
+            match response.and_then(|value| {
+                validate(&value)?;
+                Ok(value)
+            }) {
+                Ok(value) => {
+                    if selected
+                        .as_ref()
+                        .is_none_or(|old| value["revision"].as_u64() > old["revision"].as_u64())
+                    {
+                        selected = Some(value);
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        let online = selected.ok_or_else(|| errors.join("；"))?;
+        return Ok(anchor
+            .filter(|old| old["revision"].as_u64() > online["revision"].as_u64())
+            .unwrap_or(online));
+    }
+    choose_indices(anchor, [a, b], validate)
+}
+
 fn choose_indices(
     anchor: Option<Value>,
     results: [Result<Value, String>; 2],

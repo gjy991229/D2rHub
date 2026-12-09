@@ -530,6 +530,12 @@
   background: var(--text-muted);
 }
 
+.room-automation-task-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .room-automation-state-dot[data-tone="success"] { background: var(--success); }
 .room-automation-state-dot[data-tone="warning"] { background: var(--warning); }
 .room-automation-state-dot[data-tone="danger"] { background: var(--error); }

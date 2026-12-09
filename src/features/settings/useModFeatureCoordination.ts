@@ -46,7 +46,7 @@ export function useModFeatureCoordination({
       return;
     }
     openProcessing({
-      accountId, edition: capsule.edition === "Global" ? "Global" : "CN",
+      accountId, edition: capsule.edition === "Steam" ? "Steam" : capsule.edition === "Global" ? "Global" : "CN",
       origin: purpose === "recognition" ? "recognition" : "room-automation",
       autoStart: autoStart && capsule.processed,
       source: { name: capsule.name, processed: capsule.processed || capsule.update_required },

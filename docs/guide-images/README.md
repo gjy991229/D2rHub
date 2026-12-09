@@ -41,5 +41,3 @@
 - 裁切需包含标注框及编号圆点，避免截断文字或操作按钮。
 - `example.html` 复用同一组件，提供 Mod 加工图示的独立预览。
 - 运行 `npm run check:guide`，确认手册引用与 Tauri 打包资源一致。当前手册使用 11 张原图，随应用打包，可离线查看。
-
-`mod-processing-annotated.png` 和 `room-rules-annotated.png` 是早期静态标注稿，未被当前手册引用或打包；维护当前图示时以原图与 `guide-figures.js` 为准。

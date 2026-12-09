@@ -35,6 +35,8 @@ struct ExportedAccount {
     /// 可跨设备迁移的明文 Token。导出文件本身不提供任何加密保护。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plaintext_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    steam_password: Option<String>,
     files: Vec<ExportedFile>,
 }
 
@@ -456,6 +458,7 @@ fn export_plaintext_token(account: &mut AccountMeta) -> Result<Option<String>, A
             }
             Ok(Some(plaintext))
         }
+        Ok(AuthMode::Steam) => Ok(None),
         Ok(AuthMode::BattleNet) => {
             if protected_hex.is_some() {
                 return Err(AppError::ConfigReadError(format!(
@@ -484,6 +487,21 @@ fn prepare_imported_credentials(
     warnings: &mut Vec<String>,
 ) -> Result<bool, AppError> {
     match AuthMode::parse(meta.auth_mode.as_deref()) {
+        Ok(AuthMode::Steam) => {
+            if plaintext_token.is_some()
+                || meta
+                    .steam_login
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                return Err(AppError::ConfigReadError(
+                    "Steam 导入账号缺少登录名或包含意外的 Token".into(),
+                ));
+            }
+            meta.initialized = true;
+
+            Ok(false)
+        }
         Ok(AuthMode::Token) => {
             let Some(mut plaintext) = plaintext_token else {
                 meta.token = None;
@@ -621,7 +639,17 @@ pub fn export_accounts(
         let plaintext_token = export_plaintext_token(&mut account)?;
         plaintext_token_count += usize::from(plaintext_token.is_some());
         let account_dir = AccountManager::account_dir_checked(&cfg.accounts_dir, account_id)?;
+        let steam_password = if account.auth_mode.as_deref() == Some("steam") {
+            crate::infrastructure::steam_password::read_optional(
+                &cfg.accounts_dir,
+                account_id,
+                account.steam_login.as_deref().unwrap_or_default(),
+            )?
+        } else {
+            None
+        };
         accounts.push(ExportedAccount {
+            steam_password,
             account,
             plaintext_token,
             files: collect_exported_account_files(
@@ -645,6 +673,9 @@ pub fn export_accounts(
             clear_sensitive_string(plaintext);
         }
         exported.plaintext_token = None;
+        if let Some(mut password) = exported.steam_password.take() {
+            clear_sensitive_string(&mut password);
+        }
     }
     write_result?;
     Ok(ExportAccountsSummary {
@@ -710,17 +741,19 @@ pub fn import_accounts(
         .map_or(0, |order| order.saturating_add(1));
 
     let mut warnings = vec![
-        "导入文件包含可直接使用的明文 Token 或认证快照；请确认导入成功后立即安全删除该 JSON，且不要发送给任何人。".to_string(),
+        "导入文件包含可直接使用的明文 Token、Steam 密码或认证快照；请确认导入成功后立即安全删除该 JSON，且不要发送给任何人。".to_string(),
         "导入不包含隔离浏览器缓存；Battle.net 认证快照跨设备时仍可能需要重新初始化。".to_string(),
     ];
     let mut staged_accounts: Vec<(PathBuf, PathBuf, AccountMeta)> = Vec::new();
     let mut file_count = 0usize;
     let mut decoded_bytes = 0u64;
     let mut reencrypted_token_count = 0usize;
+    let mut passwords = Vec::new();
     let build_result = (|| -> Result<(), AppError> {
         for (index, exported) in bundle.accounts.into_iter().enumerate() {
             let ExportedAccount {
                 account: mut meta,
+                steam_password,
                 plaintext_token,
                 files,
             } = exported;
@@ -750,6 +783,23 @@ pub fn import_accounts(
                     &mut warnings,
                 )? {
                     reencrypted_token_count += 1;
+                }
+                match (meta.auth_mode.as_deref(), steam_password) {
+                    (Some("steam"), Some(password)) => passwords.push((
+                        meta.id.clone(),
+                        meta.steam_login.clone().unwrap_or_default(),
+                        password,
+                    )),
+                    (Some("steam"), None) => warnings.push(format!(
+                        "{}：请在更多 → 重新配置中补录 Steam 密码",
+                        meta.display_name
+                    )),
+                    (_, Some(_)) => {
+                        return Err(AppError::ConfigReadError(
+                            "非 Steam 账号包含 Steam 密码".into(),
+                        ))
+                    }
+                    (_, None) => {}
                 }
                 write_account_meta(&staging, &meta)?;
 
@@ -822,6 +872,22 @@ pub fn import_accounts(
         installed_targets.push(target.to_path_buf());
     }
 
+    let mut saved_ids = Vec::<String>::new();
+    for (id, login, mut password) in passwords {
+        let result =
+            crate::infrastructure::steam_password::save(&cfg.accounts_dir, &id, &login, &password);
+        clear_sensitive_string(&mut password);
+        if let Err(error) = result {
+            for saved in saved_ids {
+                let _ = crate::infrastructure::steam_password::remove(&cfg.accounts_dir, &saved);
+            }
+            for installed in installed_targets {
+                let _ = remove_path_if_exists(&installed);
+            }
+            return Err(error);
+        }
+        saved_ids.push(id);
+    }
     Ok(ImportAccountsSummary {
         imported: staged_accounts
             .into_iter()
@@ -921,6 +987,7 @@ mod tests {
         let serialized = serde_json::to_value(ExportedAccount {
             account: meta.clone(),
             plaintext_token: plaintext.clone(),
+            steam_password: None,
             files: Vec::new(),
         })
         .unwrap();

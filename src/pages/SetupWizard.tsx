@@ -1,5 +1,8 @@
+import { BrowserPathField } from "../components/config/BrowserPathField";
+import { DetectedPathButton } from "../components/config/DetectedPathButton";
 import React, { useEffect, useState } from "react";
-import { FolderOpen, Check, HardDrive, Save, Search, ArrowRight, Wrench, AlertTriangle, Globe } from "lucide-react";
+import { SteamPathField, useSteamGameDirectory } from "../components/accounts/SteamPathField";
+import { FolderOpen, HardDrive, Save, ArrowRight, Wrench, AlertTriangle, Globe } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invokeCommand } from "../platform/tauri";
 import { useGlobalConfig } from "../store/globalConfig";
@@ -38,6 +41,10 @@ const defaultConfig: GlobalConfig = {
   favorite_launch_group_ids: [],
 };
 
+function isSavedGamesPath(field: string) {
+  return field === "cn_saved_games_path" || field === "global_saved_games_path";
+}
+
 export function SetupWizard({ onComplete, initialConfig }: Props) {
   const { save, detectSavedGamesPath, detectGlobalSavedGamesPath, detectProgramDataAgentPath, detectAppDataRoamingBnetPath, detectBrowserPath } = useGlobalConfig();
   const en = initialConfig?.app_language === "en-US";
@@ -56,36 +63,15 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     setCurrentStep(edition === "Global" ? 3 : 0);
   };
 
-  const handleSelectBrowser = async (btype: "chrome" | "edge") => {
-    try {
-      const path = await invokeCommand<string | null>("detect_browser_path_by_type", { browserType: btype });
-      if (path) {
-        setConfig(c => ({ ...c, browser_path: path, browser_type: btype }));
-        showToast("success", `自动检测并选择 ${btype === "edge" ? "Microsoft Edge" : "Google Chrome"} 成功`);
-      } else {
-        showToast("warning", `未检测到 ${btype === "edge" ? "Microsoft Edge" : "Google Chrome"} 的默认路径，请手动选择`);
-        const sel = await open({
-          multiple: false,
-          filters: [{ name: btype === "edge" ? "msedge.exe" : "chrome.exe", extensions: ["exe"] }]
-        });
-        if (sel) {
-          setConfig(c => ({ ...c, browser_path: sel as string, browser_type: btype }));
-          showToast("success", `手动选择 ${btype === "edge" ? "Microsoft Edge" : "Google Chrome"} 成功`);
-        }
-      }
-    } catch (e) {
-      showToast("error", `检测或选择浏览器失败: ${e}`);
-    }
-  };
-
   useEffect(() => {
     (async () => {
-      const cnSavedGames = await detectSavedGamesPath();
-      const globalSavedGames = await detectGlobalSavedGamesPath();
-      const agent = await detectProgramDataAgentPath();
-      const roaming = await detectAppDataRoamingBnetPath();
-      const browser = await detectBrowserPath();
+      const [cnSavedGames, globalSavedGames, agent, roaming, browser, blizzard] = await Promise.all([
+        detectSavedGamesPath(), detectGlobalSavedGamesPath(), detectProgramDataAgentPath(),
+        detectAppDataRoamingBnetPath(), detectBrowserPath(),
+        invokeCommand<(string | null)[]>("detect_blizzard_paths").catch(() => null),
+      ]);
       setDetected({
+        battleNet: blizzard?.[0] ?? null, battleGame: blizzard?.[1] ?? null,
         cnSavedGames, globalSavedGames, agent, roaming,
         browser: browser ? browser[0] : null,
       });
@@ -93,22 +79,23 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
         ...p,
         cn_saved_games_path: p.cn_saved_games_path || cnSavedGames || "",
         global_saved_games_path: p.global_saved_games_path || globalSavedGames || "",
-        program_data_agent_path: p.program_data_agent_path || agent || "C:\\ProgramData\\Battle.net\\Agent",
+        program_data_agent_path: p.program_data_agent_path || agent || "",
         app_data_roaming_bnet_path: p.app_data_roaming_bnet_path || roaming || "",
-        browser_path: p.browser_path || (browser ? browser[0] : ""),
+        browser_path: p.browser_path || (!p.browser_type && browser ? browser[0] : ""),
         browser_type: p.browser_type || (browser ? browser[1] : ""),
       }));
     })();
   }, []);
 
+  const steamGame = useSteamGameDirectory(config.steam_path ?? "");
   const allStepsFilled = () => {
-    return Boolean(config.cn_game_path.trim() || config.global_game_path.trim());
+    return Boolean(config.cn_game_path.trim() || config.global_game_path.trim() || steamGame);
   };
 
   const getMissingSteps = () => {
     const missing: string[] = [];
-    if (!config.cn_game_path.trim() && !config.global_game_path.trim()) {
-      missing.push("至少配置一组国服或国际服的游戏安装目录");
+    if (!config.cn_game_path.trim() && !config.global_game_path.trim() && !steamGame) {
+      missing.push("请配置国服、国际服或 Steam 的游戏安装目录");
     }
     return missing;
   };
@@ -120,8 +107,20 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     }
     setSaving(true);
     try {
+      const candidate = { ...config };
+      if (!candidate.steam_path?.trim() && steamGame) {
+        candidate.steam_path = await invokeCommand<string | null>("detect_steam_path") ?? "";
+      }
       for (const field of installationPathFields) {
-        await validatePathSelection(field, config[field]);
+        try {
+          await validatePathSelection(field, candidate[field]);
+        } catch (error) {
+          if (!isSavedGamesPath(field)) throw error;
+          candidate[field] = "";
+          showToast("warning", en
+            ? "Skipped the unavailable settings directory. You can set it later in Settings."
+            : "已跳过无效的游戏配置目录，可稍后在设置中补填。");
+        }
       }
       for (const path of [config.cn_game_path, config.global_game_path].filter(path => path.trim())) {
         if (!await invokeCommand<boolean>("check_path_exists", { path, isFile: false })) {
@@ -129,8 +128,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
           return;
         }
       }
-      await save({ ...config, first_run_complete: true, first_launch: false,
-        program_data_agent_path: config.program_data_agent_path || "C:\\ProgramData\\Battle.net\\Agent" });
+      await save({ ...candidate, first_run_complete: true, first_launch: false });
       onComplete();
     } catch (e) {
       showToast("error", `保存配置失败: ${e}`);
@@ -143,11 +141,11 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     { key: "cn_battle_net_path" as const, title: "国服战网客户端", desc: "最终选择 Battle.net.exe；添加国服账号时必填，仅使用国际服时可跳过",
       icon: <HardDrive size={20} />,
       placeholder: "浏览选择国服 Battle.net.exe", isFile: true, required: false,
-      value: config.cn_battle_net_path, setValue: (v:string)=>setConfig(c=>({...c,cn_battle_net_path:v})), detected: null },
+      value: config.cn_battle_net_path, setValue: (v:string)=>setConfig(c=>({...c,cn_battle_net_path:v})), detected: detected.battleNet },
     { key: "cn_game_path" as const, title: "国服游戏安装目录", desc: "最终选择 Diablo II Resurrected 文件夹，内含 D2R.exe；前缀路径不限",
       icon: <FolderOpen size={20} />,
       placeholder: "浏览选择国服游戏安装目录", isFile: false, required: false,
-      value: config.cn_game_path, setValue: (v:string)=>setConfig(c=>({...c,cn_game_path:v})), detected: null },
+      value: config.cn_game_path, setValue: (v:string)=>setConfig(c=>({...c,cn_game_path:v})), detected: detected.battleGame },
     { key: "cn_saved_games_path" as const, title: "国服配置目录（可选）", desc: "最终选择 Diablo II Resurrected (CN) 文件夹；前缀路径不限，不要求 Settings.json",
       icon: <Save size={20} />,
       placeholder: "浏览选择国服配置目录", isFile: false, required: false,
@@ -155,7 +153,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     { key: "global_game_path" as const, title: "国际服游戏安装目录", desc: "最终选择 Diablo II Resurrected 文件夹，内含 D2R.exe；前缀路径不限",
       icon: <FolderOpen size={20} />,
       placeholder: "浏览选择国际服游戏安装目录", isFile: false, required: false,
-      value: config.global_game_path, setValue: (v:string)=>setConfig(c=>({...c,global_game_path:v})), detected: null },
+      value: config.global_game_path, setValue: (v:string)=>setConfig(c=>({...c,global_game_path:v})), detected: detected.battleGame },
     { key: "global_saved_games_path" as const, title: "国际服配置目录（可选）", desc: "最终选择 Diablo II Resurrected 文件夹；前缀路径不限，不要求 Settings.json",
       icon: <Save size={20} />,
       placeholder: "浏览选择国际服配置目录", isFile: false, required: false,
@@ -222,12 +220,12 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
           isFile: step.isFile,
         });
         if (active) {
-          setIsCurrentStepValid(exists);
+          setIsCurrentStepValid(exists || isSavedGamesPath(step.key));
           setPathError(exists ? null : en ? "This path does not exist or cannot be accessed." : "路径不存在或无法访问。");
         }
       } catch (e) {
         if (active) {
-          setIsCurrentStepValid(false);
+          setIsCurrentStepValid(isSavedGamesPath(step.key));
           setPathError(String(e));
         }
       }
@@ -284,7 +282,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
             保留当前新版路径，稍后手动检查
           </button>
           <p className="text-xs text-text-muted mt-3 leading-relaxed">
-            国际服仅使用 Token 直启，因此选择国际服时不会迁移旧 Battle.net 路径。其它主题、快捷键、悬浮窗和音频设置均保持不变。
+            国际服支持 Token 直启和 Steam；迁移到国际服时会跳过旧 Battle.net 路径。其它主题、快捷键、悬浮窗和音频设置均保持不变。
           </p>
         </div>
       </div>
@@ -342,44 +340,8 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
           </div>
 
           {current.key === "browser_path" ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleSelectBrowser("chrome")}
-                  className="flex flex-col items-center justify-center p-4 rounded-card transition-all duration-200 ease-out active:scale-[0.97]"
-                  style={{
-                    background: config.browser_type === "chrome" ? "rgb(var(--accent-rgb) / 0.08)" : "var(--surface-hover)",
-                    border: config.browser_type === "chrome" ? "1px solid rgb(var(--accent-rgb) / 0.22)" : "1px solid var(--border-default)",
-                  }}
-                >
-                  <Globe size={18} className="mb-2 text-text-secondary" />
-                  <span className="text-xs font-semibold text-text-primary">Google Chrome</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleSelectBrowser("edge")}
-                  className="flex flex-col items-center justify-center p-4 rounded-card transition-all duration-200 ease-out active:scale-[0.97]"
-                  style={{
-                    background: config.browser_type === "edge" ? "rgb(var(--accent-rgb) / 0.08)" : "var(--surface-hover)",
-                    border: config.browser_type === "edge" ? "1px solid rgb(var(--accent-rgb) / 0.22)" : "1px solid var(--border-default)",
-                  }}
-                >
-                  <Globe size={18} className="mb-2 text-text-secondary" />
-                  <span className="text-xs font-semibold text-text-primary">Microsoft Edge</span>
-                </button>
-              </div>
-
-              {config.browser_path && (
-                <div className="p-3 rounded-card text-xs font-mono break-all leading-relaxed text-text-secondary"
-                  style={{ background: "var(--surface-hover)", border: "1px solid var(--border-default)" }}>
-                  <p className="micro-meta mb-1">浏览器路径</p>
-                  {config.browser_path}
-                </div>
-              )}
-            </div>
+            <BrowserPathField type={config.browser_type} path={config.browser_path} en={en} disabled={saving}
+              onChange={(type, path) => setConfig(c => ({ ...c, browser_type: type, browser_path: path }))} />
           ) : (
             <div className="flex items-center gap-2">
               <input
@@ -388,29 +350,25 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
                 value={current.value} onChange={e=>current.setValue(e.target.value)}
                 placeholder={current.placeholder}
               />
+              <DetectedPathButton path={current.detected} current={current.value} en={en} disabled={saving} onSelect={current.setValue} />
               <button disabled={saving} aria-label={en ? "Browse" : "浏览"} onClick={async ()=>{
                 try {
                   if(current.isFile){ const sel=await open({multiple:false,filters:[{name:"可执行文件",extensions:["exe"]}]}); if(sel)current.setValue(sel as string); }
                   else { const sel=await open({directory:true,multiple:false}); if(sel)current.setValue(sel as string); }
                 }catch(e){showToast("error",`选择失败:${e}`);}
               }}
-                className="icon-btn h-9 w-9 shrink-0"
+                className="h-9 px-3 rounded-lg shrink-0"
                 style={{ border: "1px solid var(--border-default)" }}>
-                <Search size={15}/>
+                {en ? "Browse" : "浏览"}
               </button>
             </div>
           )}
 
-          {current.detected && current.key !== "browser_path" && (
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => current.setValue(current.detected || "")}
-              className="text-sm text-success mt-3 flex items-center gap-1.5 hover:underline"
-            >
-              <Check size={11}/> 使用自动检测路径
-            </button>
-          )}
+          {current.key === "global_game_path" && <div className="mt-3">
+            <SteamPathField gameDirectory={steamGame} en={en} value={config.steam_path ?? ""} disabled={saving}
+              onChange={steam_path => setConfig(previous => ({ ...previous, steam_path }))} />
+          </div>}
+
 
           {(current.key === "cn_saved_games_path" || current.key === "global_saved_games_path")
             && settingsJsonAvailable[current.key === "cn_saved_games_path" ? "CN" : "Global"] === false && (
@@ -418,7 +376,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
               style={{ background: "var(--toast-warning-bg)", border: "1px solid var(--toast-warning-border)" }}>
               <AlertTriangle size={14} className="text-warning shrink-0 mt-0.5" />
               <p className="text-xs text-text-secondary leading-relaxed">
-                当前目录中未找到 Settings.json。账号创建、登录和多开不受影响，但画质配置相关功能暂不可用。请先启动一次游戏生成该文件，或稍后在设置中修正配置目录。
+                当前目录中未找到 Settings.json。保存新的配置目录时，Hub 会创建默认模板。
               </p>
             </div>
           )}
@@ -427,7 +385,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
             || current.key === "global_game_path" || current.key === "global_saved_games_path") && (
             <p className="text-xs text-text-muted mt-3">
               {current.key.startsWith("global_")
-                ? "国际服仅支持 Token 直启；核心启动只要求正确的游戏安装目录。"
+                ? "国际服支持 Token 直启和 Steam。Steam 版可自动识别游戏安装目录。"
                 : "添加国服账号需要国服战网客户端和游戏安装目录；仅使用国际服时可跳过。"}
             </p>
           )}

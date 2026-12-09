@@ -100,6 +100,7 @@ export interface GlobalConfig {
   launch_session?: { id: string; scheme: LaunchGroup; started_at: string; members?: LaunchGroupMember[] } | null;
   version: number;
   cn_battle_net_path: string;
+  steam_path?: string;
   cn_game_path: string;
   cn_saved_games_path: string;
   global_game_path: string;
@@ -137,7 +138,7 @@ export interface GlobalConfig {
   hostile_auto_restart_all_windows?: boolean;
   rune_audio_target_account: string;
   /** null/absent retains account monitoring and its saved target. */
-  rune_audio_external_target?: { edition: "CN" | "Global"; mod_name: string } | null;
+  rune_audio_external_target?: { edition: "CN" | "Global" | "Steam"; mod_name: string } | null;
   rune_audio_detection_threshold?: number;
   rune_audio_tracked_categories: string[];
   rune_audio_min_rune_number?: number;
@@ -259,6 +260,7 @@ export interface DropObservation {
 }
 
 export interface StatsData {
+  active_record_ids?: number[];
   records: SceneRecord[];
   observations: DropObservation[];
   strategies: MergeStrategy[];
@@ -342,6 +344,7 @@ export interface AccountMeta {
   position_presets?: WindowPositionPreset[];
   active_position_id?: string | null;
   auth_mode?: string | null;
+  steam_login?: string | null;
   region?: string | null;
   language?: string | null;
   voicelanguage?: string | null;

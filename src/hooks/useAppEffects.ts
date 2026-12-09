@@ -36,6 +36,8 @@ export function useBongoCatWindow(loading: boolean, config: GlobalConfig | null)
 
 export function useLaunchEvents(_config: GlobalConfig | null, optionalFeaturesAvailable = true, retainLaunchFailures = false) {
   const { launching, results, reset: resetLaunch } = useLaunch();
+  const launchWarnings = useRef(new Set<string>());
+  useEffect(() => { launchWarnings.current.clear(); }, [launching]);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,7 +45,13 @@ export function useLaunchEvents(_config: GlobalConfig | null, optionalFeaturesAv
     (async () => {
       try {
         const stopListening = await listenEvent<LaunchProgress>("launch-progress", (event) => {
-          useLaunch.getState().addProgressAndLog(event.payload);
+          const progress = event.payload;
+          useLaunch.getState().addProgressAndLog(progress);
+          if (progress.status === "warning" && ["copy", "layout", "scheme"].includes(progress.step)
+            && !launchWarnings.current.has(progress.message)) {
+            launchWarnings.current.add(progress.message);
+            showToast("warning", progress.message);
+          }
         });
         if (cancelled) {
           stopListening();

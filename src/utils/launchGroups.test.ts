@@ -74,7 +74,7 @@ const unavailable = inspectLaunchGroup(group, [
   account({ id: "account-a", initialized: false }),
   account({ id: "account-b", auth_mode: "bnet", region: "KR" }),
 ]);
-assert(!unavailable.can_launch, "a group is blocked when any member is unavailable");
+assert(!unavailable.can_launch, "a group is blocked when every member is unavailable");
 assert(
   unavailable.issues.some(issue => issue.reason === "not_initialized")
     && unavailable.issues.some(issue => issue.reason === "token_migration"),
@@ -83,8 +83,8 @@ assert(
 
 const missing = inspectLaunchGroup(group, [account({ id: "account-a" })]);
 assert(
-  missing.issues.length === 1 && missing.issues[0].reason === "missing",
-  "deleted group members are reported as missing instead of being launched partially",
+  missing.can_launch && missing.issues.length === 1 && missing.issues[0].reason === "missing",
+  "a missing member is reported and the remaining account can launch",
 );
 
 const empty = inspectLaunchGroup({ id: "empty", name: "空组", account_ids: [] }, accounts);
@@ -138,9 +138,9 @@ const missingResources = inspectLaunchGroup(explicitGroup, [
   accounts[1],
 ]);
 assert(
-  missingResources.issues.some(issue => issue.reason === "missing_mod")
+  missingResources.can_launch && missingResources.issues.some(issue => issue.reason === "missing_mod")
     && missingResources.issues.some(issue => issue.reason === "missing_position"),
-  "a scheme fails closed when a referenced Mod or position capsule was deleted",
+  "missing Mod and position references are reported without disabling launch",
 );
 
 const names: LaunchGroup[] = [

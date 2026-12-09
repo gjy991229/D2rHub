@@ -299,15 +299,18 @@ fn validate_installation_paths(config: &GlobalConfig) -> Result<(), AppError> {
     // Battle.net、另一客户端版本及重复安装档案都在真正使用对应账号时精确校验，
     // 不能因为一项备用配置失效而阻断已经可用的最小启动路径。
     let game_paths = [&config.cn_game_path, &config.global_game_path];
-    if game_paths.iter().any(|game_path| {
-        let directory = Path::new(game_path.trim());
-        directory.is_dir() && directory.join("D2R.exe").is_file()
-    }) {
+    if (!config.steam_path.trim().is_empty()
+        && crate::infrastructure::steam::game_directory(&config.steam_path).is_ok())
+        || game_paths.iter().any(|game_path| {
+            let directory = Path::new(game_path.trim());
+            directory.is_dir() && directory.join("D2R.exe").is_file()
+        })
+    {
         return Ok(());
     }
 
     Err(AppError::ConfigWriteError(
-        "请至少配置一组有效的国服或国际服游戏安装目录（目录中必须存在 D2R.exe）".to_string(),
+        "请至少配置一个包含 D2R.exe 的国服、国际服或 Steam 安装".to_string(),
     ))
 }
 
@@ -328,7 +331,8 @@ fn should_validate_installation_paths(
         return true;
     }
 
-    previous.cn_battle_net_path != next.cn_battle_net_path
+    previous.steam_path != next.steam_path
+        || previous.cn_battle_net_path != next.cn_battle_net_path
         || previous.cn_game_path != next.cn_game_path
         || previous.cn_saved_games_path != next.cn_saved_games_path
         || previous.global_game_path != next.global_game_path
@@ -1861,6 +1865,35 @@ mod validation_tests {
     }
 
     #[test]
+    fn one_damaged_launch_preference_preserves_the_other_accounts_and_settings() {
+        let root = temp_dir("damaged-optional-launch-preferences");
+        let mut raw = serde_json::to_value(GlobalConfig::default()).unwrap();
+        raw["global_game_path"] = "D:/Games/D2R".into();
+        raw["global_saved_games_path"] = serde_json::json!([]);
+        raw["window_layouts"] = serde_json::json!([{"id": "damaged"}]);
+        raw["launch_groups"] = serde_json::json!([
+            {"id":"first","name":"First","account_ids":["acount1"]},
+            {"id":"second","name":"Second","environment":42,"members":[{"account_id":"acount2","fps":"broken"}]}
+        ]);
+        let saved = serde_json::to_vec(&raw).unwrap();
+        std::fs::write(root.join("global_config.json"), &saved).unwrap();
+        let loaded = GlobalConfig::load(root.to_str().unwrap()).unwrap();
+        assert_eq!(loaded.global_game_path, "D:/Games/D2R");
+        assert!(loaded.global_saved_games_path.is_empty() && loaded.window_layouts.is_empty());
+        assert_eq!(loaded.launch_groups[0].account_ids, ["acount1"]);
+        assert_eq!(loaded.launch_groups[1].account_ids, ["acount2"]);
+        assert!(loaded.launch_groups[1].environment.is_none());
+        assert!(std::fs::read_dir(&root).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("global_config.corrupt-")
+                && std::fs::read(entry.path()).unwrap() == saved
+        }));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn future_config_version_fails_closed_even_when_an_older_backup_exists() {
         let root = temp_dir("future_version");
         let first = GlobalConfig::default();
@@ -2792,18 +2825,43 @@ impl GlobalConfig {
                 });
             }
         }
-        let schemes_migrated = crate::domain::launch_scheme::migrate_schemes(&mut value);
-        migrated |= schemes_migrated;
-        let mut config: GlobalConfig = match serde_json::from_value(value) {
+        let mut schemes_migrated = crate::domain::launch_scheme::migrate_schemes(&mut value);
+        let mut config = match <GlobalConfig as serde::Deserialize>::deserialize(&value) {
             Ok(config) => config,
-            Err(_error)
-                if allow_backup_recovery
-                    && Self::archive_corrupt_primary_and_restore_backup(app_data_dir) =>
-            {
-                return Self::load_inner(app_data_dir, false);
+            Err(error) => {
+                crate::domain::launch_scheme::recover_preferences(&mut value);
+                schemes_migrated |= crate::domain::launch_scheme::migrate_schemes(&mut value);
+                match serde_json::from_value::<GlobalConfig>(value) {
+                    Ok(config) => {
+                        use std::io::Write;
+                        let path = Self::unique_corrupt_config_path(app_data_dir);
+                        let mut backup = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&path)?;
+                        backup.write_all(content.as_bytes())?;
+                        backup.sync_all()?;
+                        crate::logger::report_background_error(
+                            "Config",
+                            &format!(
+                                "已跳过损坏的启动配置，原始文件已保存在 {}：{error}",
+                                path.display()
+                            ),
+                        );
+                        migrated = true;
+                        config
+                    }
+                    Err(_)
+                        if allow_backup_recovery
+                            && Self::archive_corrupt_primary_and_restore_backup(app_data_dir) =>
+                    {
+                        return Self::load_inner(app_data_dir, false);
+                    }
+                    Err(_) => return Err(error.into()),
+                }
             }
-            Err(error) => return Err(error.into()),
         };
+        migrated |= schemes_migrated;
         if schemes_migrated {
             use std::io::Write;
             let backup =
@@ -2847,15 +2905,10 @@ impl GlobalConfig {
             // Same-version extensions are preserved below, but older envelopes
             // continue through their explicit migrations without retaining
             // obsolete keys forever.
-            let pending_room_automation_import = config
-                .preserved_unknown_fields
-                .get("room_rotation")
-                .cloned();
-            config.preserved_unknown_fields.clear();
-            if let Some(room_rotation) = pending_room_automation_import {
+            if config.version < 12 {
                 config
                     .preserved_unknown_fields
-                    .insert("room_rotation".to_string(), room_rotation);
+                    .retain(|key, _| key == "room_rotation");
             }
             config.version = CURRENT_CONFIG_VERSION;
             migrated = true;
@@ -3845,14 +3898,17 @@ fn prepare_global_config_with_retired_accounts(
     if let Some(account_id) = &cfg.keep_battle_net_account_id {
         AccountManager::validate_account_id(account_id)?;
     }
-    cfg.validate_launch_groups()?;
-    if cfg.window_frame_profiles.len() > 64
-        || cfg.window_frame_profiles.iter().any(|profile| {
-            profile.monitor_id.is_empty()
-                || !profile.scale_factor.is_finite()
-                || !(0.5..=8.0).contains(&profile.scale_factor)
-                || !profile.metrics.valid()
-        })
+    if previous.is_none_or(|old| old.launch_groups != cfg.launch_groups) {
+        cfg.validate_launch_groups()?;
+    }
+    if previous.is_none_or(|old| old.window_frame_profiles != cfg.window_frame_profiles)
+        && (cfg.window_frame_profiles.len() > 64
+            || cfg.window_frame_profiles.iter().any(|profile| {
+                profile.monitor_id.is_empty()
+                    || !profile.scale_factor.is_finite()
+                    || !(0.5..=8.0).contains(&profile.scale_factor)
+                    || !profile.metrics.valid()
+            }))
     {
         return Err(AppError::ConfigWriteError("窗口边框校准参数无效".into()));
     }
@@ -3863,24 +3919,56 @@ fn prepare_global_config_with_retired_accounts(
     {
         return Err(AppError::ConfigWriteError("最多保存 64 个窗口布局".into()));
     }
-    crate::domain::window_layout::validate_layout_configuration(
-        &cfg.window_layouts,
-        cfg.active_window_layout_id.as_deref(),
-    )?;
+    let library_changed = previous.is_none_or(|old| old.window_layouts != cfg.window_layouts);
+    if library_changed {
+        crate::domain::window_layout::validate_layout_configuration(
+            &cfg.window_layouts,
+            cfg.active_window_layout_id.as_deref(),
+        )?;
+    } else if previous.is_some_and(|old| old.active_window_layout_id != cfg.active_window_layout_id)
+    {
+        if let Some(id) = &cfg.active_window_layout_id {
+            cfg.window_layouts
+                .iter()
+                .find(|layout| &layout.id == id)
+                .ok_or_else(|| AppError::ConfigWriteError("所选窗口布局不存在".into()))?
+                .validate()?;
+        }
+    }
     for group in &cfg.launch_groups {
         let layout_id = group
             .environment
             .as_ref()
-            .and_then(|environment| environment.layout_id.as_deref());
-        if layout_id.is_some_and(|id| !cfg.window_layouts.iter().any(|layout| layout.id == id)) {
-            return Err(AppError::ConfigWriteError(format!(
-                "启动方案“{}”绑定的窗口布局不存在，请先调整该方案的布局绑定",
-                group.name
-            )));
+            .and_then(|env| env.layout_id.as_ref());
+        if let Some(id) =
+            layout_id.filter(|id| !cfg.window_layouts.iter().any(|layout| &layout.id == *id))
+        {
+            let already_missing = previous.is_some_and(|old| {
+                !old.window_layouts.iter().any(|layout| &layout.id == id)
+                    && old.launch_groups.iter().any(|prior| {
+                        prior.id == group.id
+                            && prior
+                                .environment
+                                .as_ref()
+                                .and_then(|env| env.layout_id.as_ref())
+                                == Some(id)
+                    })
+            });
+            if !already_missing {
+                return Err(AppError::ConfigWriteError(format!(
+                    "启动方案“{}”绑定的窗口布局不存在，请先调整该方案的布局绑定",
+                    group.name
+                )));
+            }
         }
     }
     cfg.normalize_favorite_launch_group_ids();
 
+    if !cfg.steam_path.trim().is_empty()
+        && previous.is_none_or(|old| old.steam_path != cfg.steam_path)
+    {
+        crate::infrastructure::steam::installation(&cfg.steam_path)?;
+    }
     if should_validate_installation_paths(previous, &cfg) {
         for (field, value, old_value) in [
             (
@@ -3914,13 +4002,27 @@ fn prepare_global_config_with_retired_accounts(
             }
         }
         validate_installation_paths(&cfg)?;
+        for (path, previous_path) in [
+            (
+                &cfg.cn_saved_games_path,
+                previous.map(|c| &c.cn_saved_games_path),
+            ),
+            (
+                &cfg.global_saved_games_path,
+                previous.map(|c| &c.global_saved_games_path),
+            ),
+        ] {
+            if !path.is_empty() && previous_path != Some(path) {
+                crate::infrastructure::launch_settings::ensure_template(Path::new(path))?;
+            }
+        }
     }
     cfg.resolve_rune_audio_target_account()?;
 
     Ok(cfg)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn check_saved_games_settings(path: String) -> bool {
     saved_games_settings_exists(Path::new(&path))
 }

@@ -62,6 +62,7 @@ pub struct ResourceState {
 #[derive(Serialize)]
 pub struct InstallResult {
     path: String,
+    backup_path: Option<String>,
     task_id: u64,
 }
 impl Asset {
@@ -147,9 +148,9 @@ fn mod_statuses(mods: &Path, c: &Catalog, verify_integrity: bool) -> Vec<ModReso
 pub(crate) fn recover_updates(_app: &tauri::AppHandle, state: &SharedState) -> Result<(), String> {
     let _mutation = state.mod_mutations().try_acquire()?;
     if let Some(c) = state.configuration().snapshot() {
-        for path in [&c.cn_game_path, &c.global_game_path] {
-            if !path.trim().is_empty() {
-                crate::resource_install::recover(&Path::new(path).join("mods"))?;
+        for edition in ["CN", "Global", "Steam"] {
+            if let Ok(path) = crate::lightweight_mod::installation_root(&c, edition) {
+                crate::resource_install::recover(&path.join("mods"))?;
             }
         }
     }
@@ -268,8 +269,78 @@ fn game_root(state: &SharedState, edition: &str) -> Result<PathBuf, String> {
     crate::lightweight_mod::game_path(state, edition)
 }
 pub(crate) fn game_version(root: &Path) -> Result<String, String> {
+    if root.join("data/.build.config").is_file()
+        || !root.join(".build.info").try_exists().map_err(err)?
+    {
+        return executable_game_version(&root.join("D2R.exe"));
+    }
     let text = fs::read_to_string(root.join(".build.info")).map_err(err)?;
     parse_game_version(&text)
+}
+fn executable_game_version(path: &Path) -> Result<String, String> {
+    use windows::{
+        core::{HSTRING, PCWSTR},
+        Win32::Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+        },
+    };
+    let file = HSTRING::from(path.as_os_str());
+    let size = unsafe { GetFileVersionInfoSizeW(&file, None) };
+    if size == 0 || size > 1024 * 1024 {
+        return Err("D2R.exe 缺少可读取的游戏版本".into());
+    }
+    let mut bytes = vec![0u8; size as usize];
+    unsafe { GetFileVersionInfoW(&file, 0, size, bytes.as_mut_ptr().cast()) }.map_err(err)?;
+    let query = |key: &str, wide: bool| -> Option<&[u8]> {
+        let mut pointer = std::ptr::null_mut();
+        let mut len = 0;
+        if !unsafe {
+            VerQueryValueW(
+                bytes.as_ptr().cast(),
+                PCWSTR(HSTRING::from(key).as_ptr()),
+                &mut pointer,
+                &mut len,
+            )
+        }
+        .as_bool()
+        {
+            return None;
+        }
+        let start = (pointer as usize).checked_sub(bytes.as_ptr() as usize)?;
+        let n = len as usize * if wide { 2 } else { 1 };
+        bytes.get(start..start.checked_add(n)?)
+    };
+    for lang in query(r"\VarFileInfo\Translation", false)
+        .unwrap_or_default()
+        .as_chunks::<4>()
+        .0
+    {
+        let locale = u16::from_le_bytes([lang[0], lang[1]]);
+        let cp = u16::from_le_bytes([lang[2], lang[3]]);
+        if let Some(s) = query(
+            &format!(r"\StringFileInfo\{locale:04x}{cp:04x}\FileVersion"),
+            true,
+        ) {
+            let utf16 = s
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
+                .take_while(|n| *n != 0)
+                .collect::<Vec<_>>();
+            let text = String::from_utf16_lossy(&utf16);
+            let parts: Vec<_> = text.trim().split('.').collect();
+            // D2R uses major.minor.build; the PE's numeric build word truncates values >65535.
+            if (parts.len() == 3 || parts.len() == 4 && parts[3] == "0")
+                && parts.iter().all(|p| p.parse::<u32>().is_ok())
+                && parts[2].parse::<u32>().unwrap_or(0) > 0
+            {
+                return Ok(parts[2].to_owned());
+            }
+        }
+    }
+    Err("D2R.exe 的 FileVersion 中没有有效的游戏构建号".into())
 }
 fn parse_game_version(text: &str) -> Result<String, String> {
     let mut lines = text.lines();
@@ -396,13 +467,19 @@ fn publish_catalog(
     validate_catalog(&candidate)?;
     if let Ok(bytes) = fs::read(path) {
         if let Ok(saved) = serde_json::from_slice::<Catalog>(&bytes) {
-            if validate_catalog(&saved).is_ok() {
-                candidate = select_catalog(candidate, saved)?;
+            if validate_catalog(&saved).is_ok()
+                && (saved.revision > candidate.revision
+                    || (!persist && saved.revision == candidate.revision))
+            {
+                candidate = saved;
             }
         }
     }
     if let Some(known) = current.as_ref() {
-        candidate = select_catalog(candidate, known.clone())?;
+        if known.revision > candidate.revision || (!persist && known.revision == candidate.revision)
+        {
+            candidate = known.clone();
+        }
     }
     let mut warning = (persist && requested_revision < candidate.revision)
         .then(|| "远端资源清单较旧，继续使用已验证版本".to_string());
@@ -418,18 +495,6 @@ fn publish_catalog(
     }
     *current = Some(candidate.clone());
     Ok((candidate, warning))
-}
-fn select_catalog(current: Catalog, candidate: Catalog) -> Result<Catalog, String> {
-    let (current, candidate) = if current.revision > candidate.revision {
-        (candidate, current)
-    } else {
-        (current, candidate)
-    };
-    serde_json::from_value(crate::downloads::select_index(
-        Some(serde_json::to_value(current).map_err(err)?),
-        serde_json::to_value(candidate).map_err(err)?,
-    )?)
-    .map_err(err)
 }
 fn save_catalog(path: &Path, c: &Catalog) -> Result<(), String> {
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -583,7 +648,7 @@ pub async fn install_mod_resource(
     .map_err(|error| format!("Mod 安装前校验失败：{error}"))??;
     let id = task.task_id();
     let stage = parent.join(format!(".d2rhub-resource-{}", uuid::Uuid::new_v4()));
-    let result: Result<PathBuf, String> = async {
+    let result: Result<Option<PathBuf>, String> = async {
         fs::create_dir(&stage).map_err(err)?;
         let payload = stage.join("payload");
         if let Some(local) = local_file {
@@ -631,22 +696,7 @@ pub async fn install_mod_resource(
             },
         )?;
         cancelled(&task)?;
-        if let Some(backup) = crate::resource_install::replace(&parent, &output, &destination)? {
-            // The user chose replacement. Discard the old tree after commit, so a
-            // failed download never destroys the currently usable installation.
-            debug_assert_eq!(backup.parent(), Some(parent.as_path()));
-            if let Err(error) = fs::remove_dir_all(&backup) {
-                crate::logger::log_msg(
-                    "WARN",
-                    "HubMod",
-                    &format!(
-                        "新 Mod 已安装，旧目录清理失败 {}: {error}",
-                        backup.display()
-                    ),
-                );
-            }
-        }
-        Ok(destination.clone())
+        crate::resource_install::replace(&parent, &output, &destination)
     }
     .await;
     // stage is always a newly created UUID child of the checked destination parent.
@@ -654,12 +704,17 @@ pub async fn install_mod_resource(
         let _ = fs::remove_dir_all(&stage);
     }
     match result {
-        Ok(path) => {
+        Ok(backup) => {
             drop(_lease);
             crate::hub_mod_settings::synchronize_installed(&shared);
-            let _ = task.succeed("资源已安装，可在 Mod 管理中使用");
+            let message = backup.as_ref().map_or_else(
+                || "资源已安装，可在 Mod 管理中使用".into(),
+                |path| format!("资源已安装，原目录备份位于 {}", path.display()),
+            );
+            let _ = task.succeed(&message);
             Ok(InstallResult {
-                path: path.to_string_lossy().into_owned(),
+                path: destination.to_string_lossy().into_owned(),
+                backup_path: backup.map(|path| path.to_string_lossy().into_owned()),
                 task_id: id,
             })
         }
@@ -683,9 +738,11 @@ pub async fn check_mod_resource_updates(
     if !cn.checked_online {
         return Err("资源更新检查暂不可用，请稍后重试".into());
     }
+    let steam =
+        read_mod_resources(app.clone(), state.clone(), "Steam".into(), false, false).await?;
     let global = read_mod_resources(app, state, "Global".into(), false, false).await?;
     let mut notices = Vec::new();
-    for (edition, status) in [("国服", cn), ("国际服", global)] {
+    for (edition, status) in [("国服", cn), ("国际服", global), ("Steam", steam)] {
         for m in status.mods {
             if m.update_available {
                 notices.push(format!("{edition} {}", m.id));
@@ -818,6 +875,20 @@ mod tests {
             cache.lock().unwrap().as_ref().unwrap().revision,
             known.revision + 1
         );
+    }
+
+    #[test]
+    fn online_catalog_replaces_same_revision_cached_mods() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("catalog.json");
+        let cache = Mutex::new(None);
+        let bundled: Catalog = serde_json::from_str(EMBEDDED).unwrap();
+        let mut remote = bundled.clone();
+        remote.assets[0].size += 1;
+        publish_catalog(&cache, &path, bundled.clone(), true).unwrap();
+        publish_catalog(&cache, &path, remote.clone(), true).unwrap();
+        let (selected, _) = publish_catalog(&Mutex::new(None), &path, bundled, false).unwrap();
+        assert_eq!(selected.assets[0].size, remote.assets[0].size);
     }
 
     #[test]

@@ -29,7 +29,7 @@ export function useAudioModuleController(options: AudioModuleControllerOptions) 
   const active = open && activeTab === "automation" && optionalFeaturesAvailable;
   const external = config?.rune_audio_external_target;
   const target = initializedAccounts.find(account => account.id === trackingTargetId);
-  const inspectionIdentity = JSON.stringify([external, config?.cn_game_path, config?.global_game_path, target?.mod_args, target?.is_running, target?.running_pid]);
+  const inspectionIdentity = JSON.stringify([external, config?.cn_game_path, config?.global_game_path, config?.steam_path, target?.mod_args, target?.is_running, target?.running_pid]);
   const inspection = useModInspection(active, external ? installationTargetId(external.edition) : trackingTargetId, inspectionIdentity,
     external ? { edition: external.edition, modName: external.mod_name } : undefined);
   const [audioStatus, setAudioStatus] = useState<RuneAudioStatus | null>(null);

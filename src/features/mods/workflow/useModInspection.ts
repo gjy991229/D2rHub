@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invokeCommand } from "../../../platform/tauri";
 import type { AudioModSetupState } from "../../../store/types";
 
-interface InstallationInspection { edition: "CN" | "Global"; modName?: string }
+interface InstallationInspection { edition: "CN" | "Global" | "Steam"; modName?: string }
 interface Inspection { state: AudioModSetupState | null; scannedAt: number | null; loading: boolean; error: string | null }
 const empty: Inspection = { state: null, scannedAt: null, loading: false, error: null };
 

@@ -1,6 +1,7 @@
 import type { GlobalConfig } from "../store/types";
 
 const INSTALLATION_PATH_KEYS = [
+  "steam_path",
   "cn_battle_net_path",
   "cn_game_path",
   "cn_saved_games_path",
@@ -16,7 +17,7 @@ export function installationPathsChanged(
 }
 
 export function hasValidEditionPathPairs(config: GlobalConfig): boolean {
-  return Boolean(config.cn_game_path.trim() || config.global_game_path.trim());
+  return Boolean(config.cn_game_path.trim() || config.global_game_path.trim() || config.steam_path?.trim());
 }
 
 export function installationPathEditsAreInvalid(

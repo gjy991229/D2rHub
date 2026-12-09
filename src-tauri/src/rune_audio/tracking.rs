@@ -783,6 +783,13 @@ impl SegmentTracker {
         self.active_segment.is_some()
     }
 
+    pub fn is_timing(&self) -> bool {
+        self.activity.as_ref().map_or_else(
+            || self.active_segment.is_some(),
+            |activity| activity.running,
+        )
+    }
+
     pub fn snapshot(&self) -> TrackingSnapshot {
         if let Some(activity) = &self.activity {
             let elapsed = activity.elapsed.as_millis() as u64;

@@ -13,6 +13,7 @@ import {
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "../../../components/ui/Button";
 import { Toggle } from "../../../components/ui/Toggle";
+import { showToast } from "../../../components/ui/Toast";
 import { parseShortcutFromKeyEvent, useShortcutRecorder, validateShortcutAvailability } from "../../../hooks/useShortcutRecorder";
 import { useGlobalConfig } from "../../../store/globalConfig";
 import { normalizeShortcut } from "../../../utils/shortcut";
@@ -55,6 +56,7 @@ interface RoomAutomationPanelProps {
   onRequireRoomTools?: (accountId: string, capsuleId?: string, autoStart?: boolean) => void;
   onSaveLaunchScheme?: (accountIds: string[]) => Promise<void> | void;
   onOpenMaintenance?: () => void;
+  onOpenTasks?: () => void;
 }
 
 type Operation = "save";
@@ -97,6 +99,7 @@ export function RoomAutomationPanel({
   gateway = roomAutomationGateway,
   onSaveLaunchScheme,
   onOpenMaintenance,
+  onOpenTasks,
 }: RoomAutomationPanelProps) {
   const locale = normalizeSettingsLanguage(language);
   const copy = ROOM_AUTOMATION_COPY[locale];
@@ -112,6 +115,14 @@ export function RoomAutomationPanel({
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
+  const reportOperationError = useCallback((message: string) => {
+    setOperationError(message);
+    showToast("error", locale === "en-US" ? `Room Automation: ${message}` : `自动跟房：${message}`);
+  }, [locale]);
+  const externalConflict = stale && !operationError;
+  useEffect(() => {
+    if (externalConflict) showToast("error", `${copy.title} · ${copy.staleHint}`);
+  }, [externalConflict, copy]);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const snapshotRef = useRef<RoomAutomationConfigSnapshot | null>(null);
@@ -209,8 +220,8 @@ export function RoomAutomationPanel({
       dirtyRef.current = resetChatHistoryRef.current > 0 || !roomAutomationConfigsEqual(snapshotRef.current?.config ?? null, next);
       return next;
     });
-    setOperationError(null);
-  }, []);
+    if (!stale) setOperationError(null);
+  }, [stale]);
 
   const reload = () => {
     resetChatHistoryRef.current = 0;
@@ -267,12 +278,12 @@ export function RoomAutomationPanel({
       }
       setStale(false);
       if (outcome.apply_warning) {
-        setOperationError(`${copy.savedButRuntimeFailed}: ${outcome.apply_warning}`);
+        reportOperationError(`${copy.savedButRuntimeFailed}: ${outcome.apply_warning}`);
       }
     } catch (error) {
       const staleError = isStaleConfigError(error);
       setStale(staleError);
-      setOperationError(`${copy.saveFailed}: ${errorMessage(error)}`);
+      reportOperationError(`${copy.saveFailed}: ${errorMessage(error)}`);
     } finally {
       operationRef.current = null;
       setOperation(null);
@@ -281,7 +292,7 @@ export function RoomAutomationPanel({
         void persistDraftRef.current?.(cloneConfig(draftRef.current));
       }
     }
-  }, [copy, eligibleAccounts, gateway, stale]);
+  }, [copy, eligibleAccounts, gateway, reportOperationError, stale]);
 
   useEffect(() => {
     persistDraftRef.current = persistDraft;
@@ -338,7 +349,7 @@ export function RoomAutomationPanel({
       eligibleAccounts.map((account) => account.id),
     );
     if (!candidateValidation.valid) {
-      setOperationError(Object.values(candidateValidation.fieldErrors)[0] ?? copy.completeRequired);
+      reportOperationError(Object.values(candidateValidation.fieldErrors)[0] ?? copy.completeRequired);
       return;
     }
     updateDraft(() => candidate);
@@ -409,7 +420,12 @@ export function RoomAutomationPanel({
         <div className="room-automation-readiness" data-tone={statusTone} role="status" aria-live="polite">
           <span className="room-automation-semantic-status runtime-state" data-state={statusNeedsAttention ? "attention" : !runtimeEnabled ? "off" : workflowActive && status?.phase !== "waiting" ? "running" : "waiting"} data-tone={statusTone}>
             <span className="room-automation-state-dot" data-tone={statusTone} aria-hidden="true" />
-            {statusTitle}
+            {statusNeedsAttention && onOpenTasks ? (
+              <button type="button" className="room-automation-task-link" onClick={onOpenTasks}
+                aria-label={locale === "en-US" ? "Needs attention, view background tasks" : "需要处理，查看后台任务"}>
+                {statusTitle}
+              </button>
+            ) : statusTitle}
           </span>
           <span className="room-automation-save-state" data-dirty={dirty ? "true" : undefined}>
             {saving ? copy.applying : dirty ? copy.unsaved : copy.applied}

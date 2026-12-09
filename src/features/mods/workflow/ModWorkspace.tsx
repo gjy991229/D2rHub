@@ -18,10 +18,10 @@ export function ModWorkspace({ workflow }: { workflow: ModWorkflowController }) 
       minimalMode={workflow.minimalMode} autoOpenAdd={workflow.openAdd} edition={workflow.libraryEdition}
       onEditionChange={actions.setLibraryEdition} onBatch={actions.openBatch}
       onProcess={async capsule => {
-        const edition = capsule.edition === "Global" ? "Global" : "CN";
+        const edition = capsule.edition === "Steam" ? "Steam" : capsule.edition === "Global" ? "Global" : "CN";
         actions.requestProcessing({ origin: "library", edition,
           source: { name: capsule.name, processed: capsule.processed || capsule.update_required } });
       }}
-      onCreate={edition => actions.requestProcessing({ origin: "library", edition: edition === "Global" ? "Global" : "CN" })} />
+      onCreate={edition => actions.requestProcessing({ origin: "library", edition })} />
   </>;
 }

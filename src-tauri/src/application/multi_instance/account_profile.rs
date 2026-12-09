@@ -56,6 +56,15 @@ impl<'a> AccountProfileService<'a> {
         let _lease = self.leases.try_acquire(account_id)?;
         let mut account = self.accounts.load(account_id)?;
         let previous_auth_mode = AuthMode::parse(account.auth_mode.as_deref())?;
+        if let Some(next) = &patch.auth_mode {
+            let next_mode = AuthMode::parse(Some(next))?;
+            if (next_mode == AuthMode::Steam) != (previous_auth_mode == AuthMode::Steam) {
+                return Err(AppError::ConfigReadError("Steam 账号需要单独添加".into()));
+            }
+        }
+        if previous_auth_mode == AuthMode::Steam && patch.token.is_some() {
+            return Err(AppError::ConfigReadError("Steam 账号不使用 Token".into()));
+        }
         let old_edition = account
             .region
             .as_deref()

@@ -111,20 +111,25 @@ impl LaunchContext {
         purpose: ContextPurpose,
     ) -> Result<Self, AppError> {
         let auth_mode = AuthMode::parse(raw_auth_mode)?;
-        if purpose == ContextPurpose::BattleNetOnly && auth_mode == AuthMode::Token {
-            return Err(AppError::ConfigReadError(
-                "Token 认证不支持 Battle.net 专用操作".to_string(),
-            ));
+        if purpose == ContextPurpose::BattleNetOnly && auth_mode != AuthMode::BattleNet {
+            let mode = if auth_mode == AuthMode::Token {
+                "Token"
+            } else {
+                "Steam"
+            };
+            return Err(AppError::ConfigReadError(format!(
+                "{mode} 认证不支持 Battle.net 专用操作"
+            )));
         }
-        let game_region = match raw_region.map(str::trim).filter(|value| !value.is_empty()) {
-            Some(region) => GameRegion::parse(region)?,
-            None => infer_legacy_region(config)?,
-        };
+        let game_region = resolve_account_region(config, raw_region)?;
         let client_edition = game_region.edition();
+        if auth_mode == AuthMode::Steam && client_edition != ClientEdition::Global {
+            return Err(AppError::ConfigReadError("Steam 版使用国际服客户端".into()));
+        }
         let edition_name = client_edition.display_name();
         if client_edition == ClientEdition::Global && auth_mode == AuthMode::BattleNet {
             return Err(AppError::ConfigReadError(
-                "国际服仅支持 Token 直启；请将该账号迁移为 Token 认证".to_string(),
+                "国际服的战网账号请迁移为 Token 直启，Steam 版请单独添加".to_string(),
             ));
         }
         let (battle_net_path, game_path, saved_games_path) = match client_edition {
@@ -157,32 +162,37 @@ impl LaunchContext {
             // 启动路径中存档目录仅用于可选的 Settings.json 覆盖；无效时由启动流程
             // 降级并告警，不能影响 D2R.exe、认证与互斥句柄这些核心步骤。
             let path = PathBuf::from(saved_games_path);
-            path.is_dir().then_some(path)
+            (path.is_absolute() && path.is_dir()).then_some(path)
         };
 
         let requires_game_installation = purpose != ContextPurpose::Settings;
-        let (game_directory, game_executable) = if requires_game_installation {
-            if game_path.is_empty() {
-                return Err(AppError::ConfigReadError(format!(
-                    "账号属于{edition_name}，请先配置该版本的游戏安装目录"
-                )));
-            }
-            let directory = validated_directory(game_path, edition_name, "游戏安装目录")?;
-            let executable = directory.join("D2R.exe");
-            if !executable.is_file() {
-                return Err(AppError::InvalidGamePath(format!(
-                    "{}（未找到 D2R.exe）",
-                    directory.display()
-                )));
-            }
-            (directory, executable)
-        } else {
-            // Settings 操作只依赖存档目录。保留声明路径供只读身份比较使用，但不要求
-            // 游戏当前在线，也不因 D2R.exe 暂时不可用而阻止设置读写。
-            let directory = PathBuf::from(game_path);
-            let executable = directory.join("D2R.exe");
-            (directory, executable)
-        };
+        let (game_directory, game_executable) =
+            if auth_mode == AuthMode::Steam && requires_game_installation {
+                let dir = crate::infrastructure::steam::game_directory(&config.steam_path)?;
+                let exe = dir.join("D2R.exe");
+                (dir, exe)
+            } else if requires_game_installation {
+                if game_path.is_empty() {
+                    return Err(AppError::ConfigReadError(format!(
+                        "账号属于{edition_name}，请先配置该版本的游戏安装目录"
+                    )));
+                }
+                let directory = validated_directory(game_path, edition_name, "游戏安装目录")?;
+                let executable = directory.join("D2R.exe");
+                if !executable.is_file() {
+                    return Err(AppError::InvalidGamePath(format!(
+                        "{}（未找到 D2R.exe）",
+                        directory.display()
+                    )));
+                }
+                (directory, executable)
+            } else {
+                // Settings 操作只依赖存档目录。保留声明路径供只读身份比较使用，但不要求
+                // 游戏当前在线，也不因 D2R.exe 暂时不可用而阻止设置读写。
+                let directory = PathBuf::from(game_path);
+                let executable = directory.join("D2R.exe");
+                (directory, executable)
+            };
 
         let requires_battle_net = purpose == ContextPurpose::BattleNetOnly
             || (purpose == ContextPurpose::LaunchGame && auth_mode == AuthMode::BattleNet);
@@ -308,6 +318,16 @@ fn infer_legacy_region(config: &GlobalConfig) -> Result<GameRegion, AppError> {
     }
 }
 
+pub(crate) fn resolve_account_region(
+    config: &GlobalConfig,
+    region: Option<&str>,
+) -> Result<GameRegion, AppError> {
+    match region.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => Ok(GameRegion::parse(value)?),
+        None => infer_legacy_region(config),
+    }
+}
+
 /// Resolve only the configured D2R executable identity for an account.
 /// This intentionally avoids validating authentication, Battle.net, saved-games, or file
 /// availability so an already-running window can still be recognized when an optional path is
@@ -316,10 +336,12 @@ pub(crate) fn account_game_executable_identity(
     config: &GlobalConfig,
     account: &AccountMeta,
 ) -> Result<PathBuf, AppError> {
-    let region = match account.region.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => GameRegion::parse(raw)?,
-        _ => infer_legacy_region(config)?,
-    };
+    if account.auth_mode.as_deref() == Some("steam") {
+        return Ok(
+            crate::infrastructure::steam::game_directory(&config.steam_path)?.join("D2R.exe"),
+        );
+    }
+    let region = resolve_account_region(config, account.region.as_deref())?;
     let game_directory = match region.edition() {
         ClientEdition::Cn => config.cn_game_path.trim(),
         ClientEdition::Global => config.global_game_path.trim(),
@@ -712,7 +734,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("国际服仅支持 Token 直启"));
+        assert!(error.to_string().contains("战网账号请迁移为 Token 直启"));
     }
 
     #[test]

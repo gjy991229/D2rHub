@@ -23,7 +23,7 @@ export function ExternalRecognitionTarget({ config, state, status, pool, busy, i
   const target = config.rune_audio_external_target;
   if (!target) return null;
   const en = config.app_language === "en-US";
-  const editions = (["CN", "Global"] as const).filter(edition => (edition === "CN" ? config.cn_game_path : config.global_game_path)?.trim());
+  const editions = (["CN", "Global", "Steam"] as const).filter(edition => (edition === "Steam" ? config.steam_path : edition === "CN" ? config.cn_game_path : config.global_game_path)?.trim());
   const mods = pool?.capsules.filter(mod => mod.edition === target.edition && mod.ready && (mod.feature_groups.includes("audio_telemetry") || (!!config.hostile_auto_restart_enabled && mod.feature_groups.includes("hostile_auto_restart")))) ?? [];
   const argumentsText = state?.launch_arguments || (target.mod_name ? `-mod ${target.mod_name} -txt` : "");
   const selected = instances.find(instance => instance.selected);
@@ -47,7 +47,7 @@ export function ExternalRecognitionTarget({ config, state, status, pool, busy, i
     {editions.length > 1 && <label className="block text-xs text-text-secondary">
       {en ? "Game installation" : "游戏版本"}
       <select className="settings-input mt-1" value={target.edition} disabled={busy} onChange={event => void onChange({ edition: event.target.value as ExternalAudioTarget["edition"], mod_name: "" })}>
-        {editions.map(edition => <option key={edition} value={edition}>{edition === "CN" ? (en ? "China" : "国服") : (en ? "Global" : "国际服")}</option>)}
+        {editions.map(edition => <option key={edition} value={edition}>{edition === "Steam" ? "Steam" : edition === "CN" ? (en ? "China" : "国服") : (en ? "Global" : "国际服")}</option>)}
       </select>
     </label>}
     <div className="recognition-capsule-selector">

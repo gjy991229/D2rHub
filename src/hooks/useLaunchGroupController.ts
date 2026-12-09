@@ -17,7 +17,7 @@ import {
   normalizeFavoriteLaunchGroupIds,
   toggleFavoriteLaunchGroupId,
 } from "../utils/launchGroups";
-import { requiresTokenMigration, normalizeAccountRegion, firstConfiguredRegion } from "../utils/regionPaths";
+import { requiresTokenMigration, existingAccountRegion } from "../utils/regionPaths";
 
 export interface LaunchGroupDraft {
   key: string;
@@ -96,14 +96,15 @@ export function useLaunchGroupController(modCapsulePool?: ModCapsulePool | null)
     void Promise.allSettled(draft.members.filter(member => !member.snapshot).map(async member => {
       const account = accounts.find(account => account.id === member.account_id);
       if (!account) throw new Error(`账号 ${member.account_id} 已删除，请移除`);
-      const settings = await invokeCommand<Record<string, unknown>>("get_account_settings", { accountId: member.account_id, defaultsOnly: true });
-      if (!Object.keys(settings).length) throw new Error(`${account.display_name} 游戏设置为空`);
+      const settings = await invokeCommand<Record<string, unknown>>("get_account_settings", { accountId: member.account_id, defaultsOnly: true })
+        .catch((): Record<string, unknown> => ({}));
+      const hasSettings = Object.keys(settings).length > 0;
       const position = account.position_presets?.find(position => position.id === member.position_preset_id);
-      return { ...member, graphics_configured: true,
-        resolution: member.graphics_configured ? member.resolution : String(settings["Screen Resolution (Windowed)"] ?? "1280x720"),
-        fps: member.graphics_configured ? member.fps : readFramerateCap(settings, 30),
+      return { ...member, graphics_configured: member.graphics_configured || hasSettings,
+        resolution: member.graphics_configured ? member.resolution : hasSettings ? String(settings["Screen Resolution (Windowed)"] ?? "1280x720") : null,
+        fps: member.graphics_configured ? member.fps : hasSettings ? readFramerateCap(settings, 30) : null,
         snapshot: { game_settings: {}, position: position ? [position.x, position.y] as [number, number] : null,
-          region: normalizeAccountRegion(account.region) ?? firstConfiguredRegion(config, account.auth_mode === "token" ? "token" : "bnet"), language: account.language ?? null, voicelanguage: account.voicelanguage ?? null } };
+          region: existingAccountRegion(account.region, config), language: account.language ?? null, voicelanguage: account.voicelanguage ?? null } };
     })).then(results => {
       if (cancelled) return;
       const loaded = results.filter(result => result.status === "fulfilled").map(result => result.value);
@@ -112,7 +113,7 @@ export function useLaunchGroupController(modCapsulePool?: ModCapsulePool | null)
       setDraft(current => current?.key === draft.key ? { ...current, members: current.members.map(member => {
         const result = loaded.find(result => result.account_id === member.account_id);
         return result && !member.snapshot ? { ...member, snapshot: result.snapshot,
-          graphics_configured: true, resolution: member.graphics_configured ? member.resolution : result.resolution,
+          graphics_configured: member.graphics_configured || result.graphics_configured, resolution: member.graphics_configured ? member.resolution : result.resolution,
           fps: member.graphics_configured ? member.fps : result.fps } : member;
       }) } : current);
     });
@@ -199,7 +200,7 @@ export function useLaunchGroupController(modCapsulePool?: ModCapsulePool | null)
       return;
     }
     if (draft.members.some(member =>
-      !member.snapshot || !member.graphics_configured || !member.resolution || member.fps == null)) {
+      !member.snapshot || (member.graphics_configured && (!member.resolution || member.fps == null)))) {
       showToast("warning", "请等待所有已选账号的分辨率与 FPS 加载完成");
       return;
     }
@@ -220,7 +221,7 @@ export function useLaunchGroupController(modCapsulePool?: ModCapsulePool | null)
         mod_args: member.mod_args ?? "",
         position_preset_id: member.position_preset_id ?? null,
         position_configured: true,
-        graphics_configured: true,
+        graphics_configured: member.graphics_configured,
         resolution: member.resolution,
         fps: member.fps,
       })),
@@ -281,7 +282,6 @@ export function useLaunchGroupController(modCapsulePool?: ModCapsulePool | null)
       showToast("warning", `启动方案“${group.name}”配置不完整，请先修复后再启动`);
       return;
     }
-    if (!group.environment) { edit(group); showToast("info", "请补全旧方案并保存，再按方案启动"); return; }
     void startSavedScheme(group.id, group.revision ?? 0);
   };
 

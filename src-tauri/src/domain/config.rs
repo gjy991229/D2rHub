@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 ///
 /// The command/application layer owns migrations, while this domain module owns
 /// the stable serialized shape and defaults.
-pub(crate) const CURRENT_CONFIG_VERSION: u32 = 12;
+pub(crate) const CURRENT_CONFIG_VERSION: u32 = 13;
 
 pub(crate) const FEATURE_PROFILE_NORMAL: &str = "normal";
 pub(crate) const FEATURE_PROFILE_MINIMAL: &str = "minimal";
@@ -133,6 +133,8 @@ pub struct GlobalConfig {
     pub version: u32,
     #[serde(default)]
     pub cn_battle_net_path: String,
+    #[serde(default)]
+    pub steam_path: String,
     /// 国服游戏安装目录。
     #[serde(default)]
     pub cn_game_path: String,
@@ -530,6 +532,7 @@ impl Default for GlobalConfig {
             launch_session: None,
             version: CURRENT_CONFIG_VERSION,
             cn_battle_net_path: String::new(),
+            steam_path: String::new(),
             cn_game_path: String::new(),
             cn_saved_games_path: String::new(),
             global_game_path: String::new(),

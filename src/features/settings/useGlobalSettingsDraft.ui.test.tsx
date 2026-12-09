@@ -42,6 +42,19 @@ beforeEach(() => useGlobalConfig.setState({ config: structuredClone(initial) }))
 afterEach(cleanup);
 
 describe("isolated settings edit session", () => {
+  it("clears an edition in the draft without cloning unrelated settings", async () => {
+    const { result, persistPatch } = mount();
+    const clone = vi.spyOn(globalThis, "structuredClone");
+    try {
+      act(() => result.current.updateFields({ cn_game_path: "" }));
+      expect(clone.mock.calls.every(([value]) => typeof value === "string")).toBe(true);
+      expect(result.current.config?.cn_game_path).toBe("");
+      expect(useGlobalConfig.getState().config?.cn_game_path).toBe(initial.cn_game_path);
+    } finally { clone.mockRestore(); }
+    await act(async () => { await result.current.persistDraft(); });
+    expect(persistPatch).toHaveBeenCalledWith({ cn_game_path: "" });
+  });
+
   it("keeps nested edits out of the committed global store", () => {
     const { result } = mount();
     act(() => result.current.updateConfig(config => {

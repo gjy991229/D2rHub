@@ -396,7 +396,7 @@ export function AccountGridItem({
   const lastLaunchText = account.last_launched_at ? fmtRelative(account.last_launched_at) : null;
   const regionLabel = accountRegionLabel(account.region, english);
   const tokenMigrationRequired = requiresTokenMigration(account.auth_mode, account.region, config);
-  const canSwitchInternationalRegion = account.auth_mode === "token"
+  const canSwitchInternationalRegion = (account.auth_mode === "token" || account.auth_mode === "steam")
     && isInternationalRegion(account.region);
   const effectiveResolution = isSelectionMode
     ? schemeMember?.resolution ?? drawer.resolution
@@ -685,7 +685,7 @@ export function AccountGridItem({
                 {account.auth_mode === "token" ? (
                   <span className="hig-badge hig-badge-violet">{english ? "Web Token" : "网页 Token"}</span>
                 ) : (
-                  <span className="hig-badge hig-badge-blue">{english ? "Battle.net" : "战网认证"}</span>
+                  <span className="hig-badge hig-badge-blue">{account.auth_mode === "steam" ? "Steam" : english ? "Battle.net" : "战网认证"}</span>
                 )}
               </div>
             </div>
@@ -811,11 +811,11 @@ export function AccountGridItem({
         closeLabel={english ? 'Close actions' : '关闭更多操作'} className="account-actions-popover" width={230}>
         <div className="account-action-list">
           <button type="button" onClick={() => { cancelledRename.current = false; setMoreOpen(false); setEditingName(true); }}>{english ? 'Rename' : '重命名'}</button>
-          {account.initialized && account.auth_mode !== 'token' && !tokenMigrationRequired && (
+          {account.initialized && (account.auth_mode || 'bnet') === 'bnet' && !tokenMigrationRequired && (
             <button type="button" onClick={() => { setMoreOpen(false); onBattleNetOnly(account.id); }}><Globe2 size={14} />{english ? 'Open Battle.net only' : '仅启动战网'}</button>
           )}
           {account.initialized && <button type="button" onClick={e => { setMoreOpen(false); void handleOpenFolder(e); }}><FolderOpen size={14} />{english ? 'Open account folder' : '打开配置目录'}</button>}
-          <button type="button" disabled={reinit} onClick={e => { setMoreOpen(false); void handleReinit(e); }}><RotateCw size={14} />{english ? (account.auth_mode === 'token' ? 'Update Token' : 'Initialize account') : (account.auth_mode === 'token' && account.initialized ? '更新 Token' : reinitializeTitle === '重置' ? '重新初始化' : reinitializeTitle)}</button>
+          {account.auth_mode === "steam" ? <button type="button" onClick={() => { setMoreOpen(false); onReinitialize?.(account); }}><RotateCw size={14} />{english ? "Reconfigure" : "重新配置"}</button> : <button type="button" disabled={reinit} onClick={e => { setMoreOpen(false); void handleReinit(e); }}><RotateCw size={14} />{english ? (account.auth_mode === 'token' ? 'Update Token' : 'Initialize account') : (account.auth_mode === 'token' && account.initialized ? '更新 Token' : reinitializeTitle === '重置' ? '重新初始化' : reinitializeTitle)}</button>}
           <button type="button" className="account-action-danger" onClick={handleDelete}><Trash2 size={14} />{english ? 'Delete account…' : '删除账号…'}</button>
         </div>
       </AnchoredPanel>

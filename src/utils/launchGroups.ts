@@ -221,7 +221,10 @@ export function inspectLaunchGroup(
     .map(account => account.id);
 
   return {
-    can_launch: accountIds.length > 0 && issues.length === 0,
+    can_launch: accountIds.some(id => {
+      const account = accountsById.get(id);
+      return account?.initialized && !requiresTokenMigration(account.auth_mode, account.region, config);
+    }),
     ordered_account_ids: orderedAccountIds,
     issues,
   };

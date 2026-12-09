@@ -1,7 +1,7 @@
 import type { AudioModSetupState } from "../../../store/types";
 import type { AudioModFeatureSelection } from "../featureContract";
 
-export type ModEdition = "CN" | "Global";
+export type ModEdition = "CN" | "Global" | "Steam";
 export type ModWorkflowOrigin = "library" | "recognition" | "room-automation";
 export type ModRecipe =
   | { kind: "create"; source: string | null; name: string; replaceSource?: boolean }

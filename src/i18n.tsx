@@ -27,7 +27,7 @@ const keyedMessages = {
     en: "Save account, Mod, and position combinations for direct launching.",
   },
   "launch.scheme.status.empty": { zh: "尚未选择账号", en: "No accounts selected" },
-  "launch.scheme.status.unavailable": { zh: "{count} 个账号不可用", en: "{count} accounts unavailable" },
+  "launch.scheme.status.unavailable": { zh: "{count} 项需要注意", en: "{count} issues to review" },
   "launch.scheme.status.ready": { zh: "{count} 个账号 · 配置完整", en: "{count} accounts · Ready" },
   "launch.scheme.editFirst": { zh: "请先编辑并选择账号", en: "Edit the scheme and select accounts first" },
   "launch.scheme.launchTitle": { zh: "启动“{name}”", en: "Launch “{name}”" },

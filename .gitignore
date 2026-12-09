@@ -46,5 +46,6 @@ src-tauri/processor/
 # Generated local verification output; keep reusable previews and source fixtures visible.
 /dev/*.log
 /dev/*-output/
+/dev/*-package-check/
 /dev/*-report.json
 /dev/vision-log-analysis*.json

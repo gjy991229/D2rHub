@@ -167,7 +167,7 @@ export function AccountsPanel({
               <div className="account-option-meta pointer-events-none relative z-[1]">
                 <span className="hig-badge hig-badge-neutral">{en ? ({ CN: "China", KR: "Asia", NA: "Americas", EU: "Europe", Global: "Global" } as Record<string, string>)[a.region || "CN"] || a.region : accountRegionLabel(a.region)}</span>
                 <span className={a.auth_mode === "token" ? "hig-badge hig-badge-violet" : "hig-badge hig-badge-blue"}>
-                  {a.auth_mode === "token" ? copy.token : copy.bnet}
+                  {a.auth_mode === "steam" ? "Steam" : a.auth_mode === "token" ? copy.token : copy.bnet}
                 </span>
                 {!a.initialized && <span className="hig-badge hig-badge-red">{copy.uninitialized}</span>}
               </div>

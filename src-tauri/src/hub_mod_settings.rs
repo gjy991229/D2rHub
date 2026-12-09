@@ -30,8 +30,11 @@ pub(crate) fn synchronize_installed(state: &SharedState) {
     if ensure_closed().is_err() {
         return;
     }
-    for game in [&config.cn_game_path, &config.global_game_path] {
-        let game = Path::new(game);
+    for edition in ["CN", "Global", "Steam"] {
+        let Ok(path) = crate::lightweight_mod::installation_root(&config, edition) else {
+            continue;
+        };
+        let game = path.as_path();
         let Ok(version) = crate::mod_resources::game_version(game) else {
             continue;
         };
@@ -221,15 +224,10 @@ pub(crate) fn inherit_preferences(source: &Path, output: &Path, name: &str) -> R
 
 pub(crate) fn mod_root(state: &SharedState, edition: &str, name: &str) -> Result<PathBuf, String> {
     let config = state.configuration().snapshot().ok_or("尚未配置游戏目录")?;
-    let game = match edition {
-        "CN" => config.cn_game_path,
-        "Global" => config.global_game_path,
-        _ => return Err("未知客户端版本".into()),
-    };
-    if game.trim().is_empty() {
-        return Err("尚未配置游戏目录".into());
-    }
-    safe_root(&Path::new(game.trim()).join("mods"), name)
+    safe_root(
+        &crate::lightweight_mod::installation_root(&config, edition)?.join("mods"),
+        name,
+    )
 }
 pub(crate) fn ensure_closed() -> Result<(), String> {
     if sysinfo::System::new_all()
@@ -420,7 +418,26 @@ pub fn get_hub_mod_settings(
     let root = mod_root(state.inner(), &edition, &mod_name)?;
     settings(&root, &mod_name)
 }
-#[tauri::command]
+#[tauri::command(async)]
+pub fn sync_hub_mod_data_version(
+    state: tauri::State<'_, SharedState>,
+    edition: String,
+    mod_name: String,
+) -> Result<HubModSettings, String> {
+    let _lease = state.mod_mutations().try_acquire()?;
+    let game = crate::lightweight_mod::game_path(state.inner(), &edition)?;
+    let root = safe_root(&game.join("mods"), &mod_name)?;
+    ensure_closed()?;
+    let next = crate::mod_resources::game_version(&game)
+        .map_err(|e| format!("读取 {} 中的游戏版本失败：{e}", game.display()))?;
+    let current = settings(&root, &mod_name)?.ok_or("仅 Hub Mod 及其加工成品支持版本同步")?;
+    if current.game_data_version == next {
+        return Ok(current);
+    }
+    save(&root, &mod_name, &next, &current.etag)
+}
+
+#[tauri::command(async)]
 pub fn save_hub_mod_data_version(
     state: tauri::State<'_, SharedState>,
     edition: String,

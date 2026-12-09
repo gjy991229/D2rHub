@@ -12,20 +12,17 @@ pub(crate) fn installation_directory(
     config: &GlobalConfig,
     edition: &str,
 ) -> Result<PathBuf, String> {
-    let path = match edition {
-        "CN" => &config.cn_game_path,
-        "Global" => &config.global_game_path,
-        _ => return Err("请选择国服或国际服游戏目录".into()),
-    };
-    let directory = PathBuf::from(path.trim());
-    if path.trim().is_empty() || !directory.join("D2R.exe").is_file() {
-        return Err("请先在运行环境中配置有效的游戏安装目录（包含 D2R.exe）".into());
+    let directory = crate::lightweight_mod::installation_root(config, edition)?;
+    if !directory.join("D2R.exe").is_file() {
+        return Err("请先配置包含 D2R.exe 的游戏目录".into());
     }
     Ok(directory)
 }
 
 pub(crate) fn source_id(config: &GlobalConfig, edition: &str) -> String {
-    let path = if edition == "Global" {
+    let path = if edition == "Steam" {
+        &config.steam_path
+    } else if edition == "Global" {
         &config.global_game_path
     } else {
         &config.cn_game_path
@@ -38,6 +35,7 @@ pub(crate) fn source_id(config: &GlobalConfig, edition: &str) -> String {
 
 pub(crate) fn source_name(config: &GlobalConfig, edition: &str) -> String {
     match (config.app_language.as_str(), edition) {
+        (_, "Steam") => "Steam",
         ("en-US", "Global") => "Local game · Global",
         ("en-US", _) => "Local game · China",
         (_, "Global") => "本机游戏 · 国际服",

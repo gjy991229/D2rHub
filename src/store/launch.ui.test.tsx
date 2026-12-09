@@ -68,3 +68,12 @@ for (const mode of ["accounts", "scheme"] as const) {
     });
   });
 }
+
+it("only cancels a backend task after an explicit cancellation", async () => {
+  useLaunch.setState({ results: [confirmed] });
+  useLaunch.getState().reset();
+  expect(useLaunch.getState().results).toEqual([]);
+  expect(mocks.invokeCommand).not.toHaveBeenCalled();
+  await useLaunch.getState().cancelLaunch();
+  expect(mocks.invokeCommand).toHaveBeenCalledExactlyOnceWith("cancel_launch");
+});

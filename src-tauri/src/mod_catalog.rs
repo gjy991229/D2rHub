@@ -76,6 +76,9 @@ fn capsule_usage(config: &GlobalConfig, capsule: &ModCapsule) -> Result<Vec<Stri
     let identities = InstallationIdentities {
         cn: identity(&config.cn_game_path),
         global: identity(&config.global_game_path),
+        steam: crate::lightweight_mod::installation_root(config, "Steam")
+            .ok()
+            .and_then(|p| identity(p.to_str()?)),
     };
     Ok(rules::capsule_usage(
         config,
@@ -129,39 +132,33 @@ struct ScannedMod {
 }
 
 fn scan_installations(config: &GlobalConfig) -> Vec<ScannedMod> {
-    let installations = [
-        ("CN", config.cn_game_path.trim()),
-        ("Global", config.global_game_path.trim()),
-    ];
     let mut scanned = Vec::new();
-    for (edition, game_directory) in installations {
-        if game_directory.is_empty() || !Path::new(game_directory).is_dir() {
+    for edition in ["CN", "Global", "Steam"] {
+        let Ok(directory) = crate::lightweight_mod::installation_root(config, edition) else {
+            continue;
+        };
+        let mods = directory.join("mods");
+        if !mods.is_dir() {
             continue;
         }
-        for installed in installed_mods(&Path::new(game_directory).join("mods")) {
+        for installed in installed_mods(&mods) {
             let light = if !installed.requires_unpack
                 && installed.feature_groups.is_empty()
                 && !installed.update_required
             {
-                crate::lightweight_mod::inspect(
-                    &Path::new(game_directory).join("mods").join(&installed.name),
-                    &installed.name,
-                )
+                crate::lightweight_mod::inspect(&mods.join(&installed.name), &installed.name)
             } else if !installed.requires_unpack {
-                Ok(crate::hub_mod_settings::identity(
-                    &Path::new(game_directory).join("mods"),
-                    &installed.name,
-                )
-                .ok()
-                .flatten()
-                .and_then(|origin| {
-                    arguments_with_audio_mod("", &installed.name)
-                        .ok()
-                        .map(|arguments| crate::lightweight_mod::Metadata {
-                            profile: origin.profile,
-                            arguments,
-                        })
-                }))
+                Ok(crate::hub_mod_settings::identity(&mods, &installed.name)
+                    .ok()
+                    .flatten()
+                    .and_then(|origin| {
+                        arguments_with_audio_mod("", &installed.name)
+                            .ok()
+                            .map(|arguments| crate::lightweight_mod::Metadata {
+                                profile: origin.profile,
+                                arguments,
+                            })
+                    }))
             } else {
                 Ok(None)
             };
@@ -273,15 +270,8 @@ fn delete_scanned_mod_directory(
     edition: &str,
     mod_name: &str,
 ) -> Result<(), String> {
-    let game_directory = match edition {
-        "CN" => config.cn_game_path.trim(),
-        "Global" => config.global_game_path.trim(),
-        _ => return Err(format!("无法识别 Mod 所属游戏版本：{edition}")),
-    };
-    if game_directory.is_empty() {
-        return Err(format!("尚未配置{edition}游戏目录"));
-    }
-    let mods_directory = PathBuf::from(game_directory).join("mods");
+    let game_directory = crate::lightweight_mod::installation_root(config, edition)?;
+    let mods_directory = game_directory.join("mods");
     let mod_directory = mods_directory.join(mod_name);
     validate_safe_mod_deletion_tree(&mods_directory, &mod_directory)?;
     std::fs::remove_dir_all(&mod_directory)
@@ -621,15 +611,7 @@ pub fn open_mods_directory(
         .configuration()
         .snapshot()
         .ok_or_else(|| "尚未完成首次配置".to_string())?;
-    let game_directory = if edition == "CN" {
-        config.cn_game_path.trim()
-    } else {
-        config.global_game_path.trim()
-    };
-    if game_directory.is_empty() {
-        return Err(format!("尚未配置{edition}游戏目录"));
-    }
-    let game_directory = Path::new(game_directory);
+    let game_directory = crate::lightweight_mod::installation_root(&config, &edition)?;
     if !game_directory.is_dir() {
         return Err(format!("游戏目录不存在：{}", game_directory.display()));
     }
@@ -682,11 +664,8 @@ pub fn set_mod_auto_exit_on_death_enabled(
             target.installed.name
         ));
     }
-    let game_directory = if target.edition == "CN" {
-        config.cn_game_path.trim()
-    } else {
-        config.global_game_path.trim()
-    };
+    let directory = crate::lightweight_mod::installation_root(&config, &target.edition)?;
+    let game_directory = directory.as_path();
     ensure_audio_mod_not_in_use(
         state.inner(),
         &config,
@@ -972,11 +951,8 @@ pub fn delete_mod_capsule(
     if scanned_mod.installed.unpack_recovery_required {
         return Err("此 Mod 有未完成的解压事务，请先点击解压恢复，再删除".to_string());
     }
-    let game_directory = if scanned_mod.edition == "CN" {
-        config.cn_game_path.trim()
-    } else {
-        config.global_game_path.trim()
-    };
+    let directory = crate::lightweight_mod::installation_root(&config, &scanned_mod.edition)?;
+    let game_directory = directory.as_path();
     ensure_audio_mod_not_in_use(
         state.inner(),
         &config,
@@ -1047,12 +1023,7 @@ pub(crate) fn resolve_unpack_target(
         .iter()
         .find(|entry| entry.id == capsule_id)
         .ok_or("只能解压游戏目录中扫描到的 Mod，请重新扫描")?;
-    let game = if target.edition == "CN" {
-        &config.cn_game_path
-    } else {
-        &config.global_game_path
-    };
-    let root = Path::new(game.trim())
+    let root = crate::lightweight_mod::installation_root(&config, &target.edition)?
         .join("mods")
         .join(&target.installed.name);
     let name = target.installed.name.clone();

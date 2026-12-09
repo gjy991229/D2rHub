@@ -40,17 +40,17 @@ export function HubModSettings({ edition, modName, en, disabled }: {
   }, [edition, modName]);
   const valid = /^\d{1,10}$/.test(draft) && Number(draft) > 0 && Number(draft) <= 4294967295;
   const busy = disabled || saving || loading;
-  const save = async () => {
-    if (!config || !valid || busy || draft === config.game_data_version || saveLock.current) return;
+  const save = async (sync = false) => {
+    if (!config || busy || saveLock.current || (!sync && (!valid || draft === config.game_data_version))) return;
     saveLock.current = true; setSaving(true); setError(""); setMessage("");
     const token = request.current;
     try {
-      const next = await invokeCommand<HubSettings>("save_hub_mod_data_version", {
+      const next = sync ? await invokeCommand<HubSettings>("sync_hub_mod_data_version", { edition, modName }) : await invokeCommand<HubSettings>("save_hub_mod_data_version", {
         edition, modName, gameDataVersion: draft, etag: config.etag,
       });
       if (token !== request.current) return;
       setConfig(next); setDraft(next.game_data_version);
-      setMessage(en ? "Saved. Restart the game to apply." : "已保存，重新启动游戏后生效。");
+      setMessage(sync ? (en ? `Synced to game build ${next.game_data_version}.` : `已同步到游戏版本 ${next.game_data_version}。`) : en ? "Saved. Restart the game to apply." : "已保存，重新启动游戏后生效。");
     } catch (e) {
       if (token === request.current) setError(String(e));
     } finally { saveLock.current = false; setSaving(false); }
@@ -68,8 +68,9 @@ export function HubModSettings({ edition, modName, en, disabled }: {
           <Button size="sm" variant="primary" disabled={busy || !valid || draft === config.game_data_version}
             aria-label={en ? "Save data version" : "保存数据版本"} title={en ? "Save data version" : "保存数据版本"} onClick={() => void save()}><Save size={14} /></Button>
         </div>}
-        <Button size="sm" variant="ghost" disabled={busy} aria-label={en ? "Reload Mod settings" : "重新读取 Mod 设置"}
-          title={en ? "Reload Mod settings" : "重新读取 Mod 设置"} onClick={() => void load()}><RefreshCw size={14} /></Button>
+        {config && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save(true)}>
+          <RefreshCw size={14} />{en ? "Sync game version" : "同步游戏版本"}
+        </Button>}
       </div>
       <p id={`${id}-note`}>{en ? "Close the game before saving. This changes the version marker only; it does not adapt the Mod to a game update." : "保存前请关闭游戏。仅修改版本标记，不会自动适配游戏更新。"}</p>
       {config && !valid && <p className="mod-catalog-error" role="alert">{en ? "Enter a positive integer up to 4294967295." : "请输入 1–4294967295 范围内的整数。"}</p>}

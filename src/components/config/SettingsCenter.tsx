@@ -1,3 +1,4 @@
+import { useSteamGameDirectory } from "../accounts/SteamPathField";
 import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { invokeCommand } from "../../platform/tauri";
@@ -69,9 +70,22 @@ interface Props {
   initialAccountId?: string | null;
 }
 
+function useSettingsFileStatus(path?: string) {
+  const [result, setResult] = useState<{ path: string; exists: boolean } | null>(null);
+  useEffect(() => {
+    if (!path) return;
+    let active = true;
+    void invokeCommand<boolean>("check_saved_games_settings", { path })
+      .then(exists => { if (active) setResult({ path, exists }); })
+      .catch(() => { if (active) setResult({ path, exists: false }); });
+    return () => { active = false; };
+  }, [path]);
+  return result && result.path === path ? result.exists : null;
+}
+
 export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccount, initialTab, initialAccountId, initialRequestRevision }: Props) {
-  const { config: committedConfig, patch: patchConfig, detectSavedGamesPath, detectGlobalSavedGamesPath, detectProgramDataAgentPath, detectAppDataRoamingBnetPath, detectBrowserPath } = useGlobalConfig();
-  const { config, updateConfig, persistDraft, getDraft, hasPendingChanges, hasChanges: globalHasChanges } = useGlobalSettingsDraft({
+  const { config: committedConfig, patch: patchConfig, detectSavedGamesPath, detectGlobalSavedGamesPath, detectProgramDataAgentPath, detectAppDataRoamingBnetPath } = useGlobalConfig();
+  const { config, updateConfig, updateFields, persistDraft, getDraft, hasPendingChanges, hasChanges: globalHasChanges } = useGlobalSettingsDraft({
     open,
     committedConfig,
     readCommitted: () => useGlobalConfig.getState().config,
@@ -88,7 +102,6 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
   const minimalMode = isMinimalMode(config);
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>("accounts");
-  const [settingsJsonAvailable, setSettingsJsonAvailable] = useState<Record<"CN" | "Global", boolean | null>>({ CN: null, Global: null });
   const { windowPlacementBusy, locateWindow, recoverAllWindows } = useAuxiliaryWindowActions(
     config?.app_language,
   );
@@ -111,26 +124,10 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
     handleClearShortcut,
   } = useShortcutBindingController({ open, activeTab, config, updateConfig });
 
-  useEffect(() => {
-    let active = true;
-    const check = async (edition: "CN" | "Global", path: string | undefined) => {
-      if (!open || activeTab !== "paths" || !path) {
-        if (active) setSettingsJsonAvailable(previous => ({ ...previous, [edition]: null }));
-        return;
-      }
-      try {
-        const exists = await invokeCommand<boolean>("check_saved_games_settings", { path });
-        if (active) setSettingsJsonAvailable(previous => ({ ...previous, [edition]: exists }));
-      } catch {
-        if (active) setSettingsJsonAvailable(previous => ({ ...previous, [edition]: false }));
-      }
-    };
-    void check("CN", config?.cn_saved_games_path);
-    void check("Global", config?.global_saved_games_path);
-    return () => {
-      active = false;
-    };
-  }, [open, activeTab, config?.cn_saved_games_path, config?.global_saved_games_path]);
+  const steamGame = useSteamGameDirectory(open ? config?.steam_path ?? "" : undefined);
+  const pathsOpen = open && activeTab === "paths";
+  const cnSettings = useSettingsFileStatus(pathsOpen ? config?.cn_saved_games_path : undefined);
+  const globalSettings = useSettingsFileStatus(pathsOpen ? config?.global_saved_games_path : undefined);
 
   const [detectedPaths, setDetectedPaths] = useState<Record<string, string | null>>({});
   const {
@@ -199,7 +196,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
         const requested = initialTab?.startsWith("mod-processing") ? "mod-processing" : initialTab as SettingsTabId;
         if (initialTab?.startsWith("mod-processing")) {
           const edition = initialTab.split(":")[2];
-          modWorkflow.actions.openLibrary(edition === "CN" || edition === "Global" ? edition : undefined, initialTab.startsWith("mod-processing:add"));
+          modWorkflow.actions.openLibrary(edition === "CN" || edition === "Global" || edition === "Steam" ? edition : undefined, initialTab.startsWith("mod-processing:add"));
         }
         setActiveTab(minimalMode && !isSettingsTabAvailableInMinimal(requested)
           ? "accounts"
@@ -237,17 +234,17 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
     let cancelled = false;
     void Promise.allSettled([
       detectSavedGamesPath(), detectGlobalSavedGamesPath(), detectProgramDataAgentPath(),
-      detectAppDataRoamingBnetPath(), detectBrowserPath(),
+      detectAppDataRoamingBnetPath(), invokeCommand<(string | null)[]>("detect_blizzard_paths"),
     ]).then(results => {
       if (cancelled) return;
       const value = (index: number) => results[index].status === "fulfilled" ? results[index].value : null;
-      const browser = value(4);
-      setDetectedPaths({ cnSavedGames: value(0) as string | null, globalSavedGames: value(1) as string | null,
+      const blizzard = value(4);
+      setDetectedPaths({ battleNet: Array.isArray(blizzard) ? blizzard[0] : null, battleGame: Array.isArray(blizzard) ? blizzard[1] : null, cnSavedGames: value(0) as string | null, globalSavedGames: value(1) as string | null,
         agent: value(2) as string | null, roaming: value(3) as string | null,
-        browser: Array.isArray(browser) ? browser[0] : null });
+      });
     });
     return () => { cancelled = true; };
-  }, [open, activeTab, detectSavedGamesPath, detectGlobalSavedGamesPath, detectProgramDataAgentPath, detectAppDataRoamingBnetPath, detectBrowserPath]);
+  }, [open, activeTab, detectSavedGamesPath, detectGlobalSavedGamesPath, detectProgramDataAgentPath, detectAppDataRoamingBnetPath]);
 
   // Close / Rollback
   const handleClose = () => {
@@ -271,7 +268,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
   // Global Config Save
   const persistGlobalDraft = async (draft: GlobalConfig, quiet = false) => {
     if (installationPathEditsAreInvalid(useGlobalConfig.getState().config, draft)) {
-      showToast("error", "请至少配置一组国服或国际服的游戏安装目录；存档目录仅影响画质覆盖");
+      showToast("error", "请先配置国服、国际服或 Steam 游戏安装目录");
       return null;
     }
     try {
@@ -366,7 +363,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
   const modWorkflow = useModWorkflow({
     open, active: activeTab === "mod-processing", accounts, catalog: modCapsules,
     language: config?.app_language, optionalFeaturesAvailable: !minimalMode,
-    installationPaths: { CN: config?.cn_game_path ?? "", Global: config?.global_game_path ?? "" },
+    installationPaths: { Steam: steamGame ?? "", CN: config?.cn_game_path ?? "", Global: config?.global_game_path ?? "" },
     onNavigate: origin => setActiveTab(origin === "recognition" ? "automation" : origin === "room-automation" ? "room-automation" : "mod-processing"),
     onApplied: async result => { if (!result.installationEdition) await loadAccounts(); await audio.completeModProcessing(result); },
   });
@@ -387,6 +384,10 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
         await validatePathSelection(field, sel as string);
         updateConfig(c => {
           (c as any)[field] = sel;
+          if (field === "browser_path") {
+            const exe = String(sel).split(/[\\/]/).pop()?.toLowerCase();
+            if (exe === "msedge.exe" || exe === "chrome.exe") c.browser_type = exe === "msedge.exe" ? "edge" : "chrome";
+          }
         });
       }
     } catch (e) {
@@ -422,6 +423,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
       }
       updateConfig(c => {
         (c as any)[field] = value;
+          if (field === "browser_path") c.browser_type = value.toLowerCase().endsWith("msedge.exe") ? "edge" : "chrome";
       });
       showToast("success", "成功自动应用检测到的路径");
     } else {
@@ -525,7 +527,11 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
             {activeTab === "paths" && config && (
               <PathsPanel
                 config={config}
-                settingsAvailable={settingsJsonAvailable}
+                steamGame={steamGame}
+                clearEdition={edition => updateFields(edition === "CN"
+                  ? { cn_game_path: "", cn_battle_net_path: "", cn_saved_games_path: "" }
+                  : { global_game_path: "", global_saved_games_path: "" })}
+                settingsAvailable={{ CN: cnSettings, Global: globalSettings }}
                 detectedPaths={detectedPaths}
                 updateConfig={updateConfig}
                 pickFile={pickFile}
@@ -657,6 +663,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
                   ? void modFeatures.prepareFeature(accountId, capsuleId, "room-tools", autoStart)
                   : modWorkflow.actions.requestProcessing({ origin: "room-automation", accountId })}
                 onSaveLaunchScheme={modFeatures.saveRoomLaunchScheme}
+                onOpenTasks={() => void handleTabChange("tasks")}
                 onOpenMaintenance={() => void handleTabChange("advanced")}
               />
             )}

@@ -6,7 +6,7 @@ export const modResourcesGateway = {
   read: (edition: string, refresh = false) =>
     invokeCommand<ModResourceState>("get_mod_resources", { edition, refresh }),
   install: (edition: string, resourceId: string, localFile: string | null) =>
-    invokeCommand<{ path: string }>("install_mod_resource", { edition, resourceId, localFile }),
+    invokeCommand<{ path: string; backup_path?: string | null }>("install_mod_resource", { edition, resourceId, localFile }),
   chooseFile: async () => {
     const selected = await openFileDialog({
       multiple: false,

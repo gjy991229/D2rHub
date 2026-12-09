@@ -110,6 +110,8 @@ pub struct DropObservation {
 /// 全部统计数据
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatsData {
+    #[serde(default)]
+    pub active_record_ids: Vec<i64>,
     pub records: Vec<SceneRecord>,
     pub observations: Vec<DropObservation>,
     pub strategies: Vec<MergeStrategy>,
@@ -291,7 +293,7 @@ fn get_db_path(app_data_dir: &str) -> String {
         .to_string()
 }
 
-fn get_db(app_data_dir: &str) -> Result<&Mutex<Connection>, String> {
+fn get_db(app_data_dir: &str) -> Result<&'static Mutex<Connection>, String> {
     if let Some(db) = DB.get() {
         return Ok(db);
     }
@@ -373,6 +375,7 @@ fn get_db(app_data_dir: &str) -> Result<&Mutex<Connection>, String> {
         .map_err(|e| format!("迁移观测归属字段失败: {e}"))?;
     }
     ensure_scene_segment_columns(&conn)?;
+    initialize_live_recordings(&conn)?;
     ensure_drop_observation_schema(&conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_rune_drop_scene_record
@@ -565,6 +568,62 @@ pub(crate) fn save_scene_record_inner(
     .map_err(|e| format!("保存记录失败: {}", e))?;
 
     Ok(conn.last_insert_rowid())
+}
+
+const RECORD_IN_PROGRESS: &str = "这条记录仍在采集中，暂停识别后即可编辑";
+
+fn initialize_live_recordings(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS live_recordings(journey TEXT NOT NULL, source TEXT NOT NULL)").map_err(|e| e.to_string())
+}
+
+pub(crate) struct LiveRecording {
+    db: &'static Mutex<Connection>,
+    lease: i64,
+}
+
+pub(crate) fn protect_recording(
+    root: &str,
+    journey: &str,
+    source: &str,
+) -> Result<LiveRecording, String> {
+    let db = get_db(root)?;
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO live_recordings (journey,source) VALUES (?1,?2)",
+        [journey, source],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(LiveRecording {
+        db,
+        lease: conn.last_insert_rowid(),
+    })
+}
+
+impl Drop for LiveRecording {
+    fn drop(&mut self) {
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(error) = conn.execute("DELETE FROM live_recordings WHERE rowid=?1", [self.lease])
+        {
+            crate::logger::log_msg("WARN", "Stats", &error.to_string());
+        }
+    }
+}
+
+fn active_record_ids(conn: &Connection) -> rusqlite::Result<Vec<i64>> {
+    let mut query = conn.prepare("SELECT DISTINCT r.id FROM live_recordings l JOIN scene_records r ON r.journey_id=l.journey AND r.source_id=l.source")?;
+    let rows = query.query_map([], |row| row.get(0))?;
+    rows.collect()
+}
+
+fn ensure_editable_records(conn: &Connection, ids: &[i64]) -> Result<(), String> {
+    if active_record_ids(conn)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .any(|id| ids.contains(id))
+    {
+        return Err(RECORD_IN_PROGRESS.into());
+    }
+    Ok(())
 }
 
 pub(crate) fn resume_activity(
@@ -842,17 +901,7 @@ fn update_merge_strategy(
 #[tauri::command]
 pub fn get_stats_data(state: tauri::State<'_, SharedState>) -> Result<StatsData, String> {
     ensure_stats_module_installed(state.inner())?;
-    let db = get_db(&state.app_data_dir)?;
-    let conn = db.lock().map_err(|e| format!("数据库锁失败: {}", e))?;
-    let records = query_scene_records(&conn)?;
-    let observations = query_drop_observations(&conn)?;
-    let strategies = query_merge_strategies(&conn)?;
-
-    Ok(StatsData {
-        records,
-        observations,
-        strategies,
-    })
+    get_stats_data_inner(&state.app_data_dir)
 }
 
 #[tauri::command]
@@ -986,6 +1035,7 @@ pub fn delete_scene_record(state: tauri::State<'_, SharedState>, id: i64) -> Res
     let db = get_db(&state.app_data_dir)?;
     let conn = db.lock().map_err(|e| format!("数据库锁失败: {}", e))?;
 
+    ensure_editable_records(&conn, &[id])?;
     let affected = conn
         .execute(
             "DELETE FROM scene_records WHERE id = ?1",
@@ -1017,6 +1067,7 @@ fn delete_scene_records_by_ids(conn: &mut Connection, ids: &[i64]) -> Result<usi
     let transaction = conn
         .transaction()
         .map_err(|error| format!("开始批量删除事务失败: {error}"))?;
+    ensure_editable_records(&transaction, &ids)?;
     let deleted = {
         let mut statement = transaction
             .prepare("DELETE FROM scene_records WHERE id = ?1")
@@ -1319,8 +1370,9 @@ fn start_stats_api(app_data_dir: String) -> Result<(u16, String), String> {
                                                 resp_body = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
                                             }
                                             Err(error) => {
+                                                let status = if error == RECORD_IN_PROGRESS { "409 Conflict" } else { "400 Bad Request" };
                                                 let body = serde_json::json!({"ok": false, "error": error});
-                                                resp_body = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
+                                                resp_body = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
                                             }
                                         }
                                     }
@@ -1552,96 +1604,38 @@ fn start_stats_api(app_data_dir: String) -> Result<(u16, String), String> {
                             resp_body = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
                         }
                     } else if method == "DELETE" && path.starts_with("/api/records/") {
-                        let subpath = path.trim_start_matches("/api/records/");
-                        let path_parts: Vec<&str> = subpath.split('/').collect();
-                        if path_parts.len() == 1 {
-                            if let Ok(rid) = path_parts[0].parse::<i64>() {
-                                match get_db(&app_data_dir) {
-                                    Ok(db) => match db.lock() {
-                                        Ok(conn) => match conn.execute(
-                                            "DELETE FROM scene_records WHERE id = ?1",
-                                            rusqlite::params![rid],
-                                        ) {
-                                            Ok(affected) => {
-                                                let body = serde_json::json!({"ok": true, "deleted": affected});
-                                                resp_body = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                                            }
-                                            Err(e) => {
-                                                let body = serde_json::json!({"ok": false, "error": e.to_string()});
-                                                resp_body = format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                                            }
-                                        },
-                                        Err(e) => {
-                                            let body = serde_json::json!({"ok": false, "error": e.to_string()});
-                                            resp_body = format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                                        }
-                                    },
-                                    Err(e) => {
-                                        let body = serde_json::json!({"ok": false, "error": e});
-                                        resp_body = format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                                    }
+                        let parts: Vec<_> = path.trim_start_matches("/api/records/").split('/').collect();
+                        let result = (|| -> Result<serde_json::Value, (&str, String)> {
+                            let server = |message| ("500 Internal Server Error", message);
+                            let bad = |message: &str| ("400 Bad Request", message.to_owned());
+                            let id = parts[0].parse::<i64>().map_err(|_| bad("无效的记录 ID"))?;
+                            let conn = get_db(&app_data_dir).map_err(server)?.lock().map_err(|e| server(e.to_string()))?;
+                            ensure_editable_records(&conn, &[id]).map_err(|e| {
+                                if e == RECORD_IN_PROGRESS { ("409 Conflict", e) } else { server(e) }
+                            })?;
+                            match &parts[..] {
+                                [_] => {
+                                    let deleted = conn.execute("DELETE FROM scene_records WHERE id = ?1", [id]).map_err(|e| server(e.to_string()))?;
+                                    Ok(serde_json::json!({"ok": true, "deleted": deleted}))
                                 }
-                            } else {
-                                let body = serde_json::json!({"ok": false, "error": "无效的记录 ID"});
-                                resp_body = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                            }
-                        } else if path_parts.len() == 3 && path_parts[1] == "drops" {
-                            if let (Ok(rid), Ok(idx)) = (path_parts[0].parse::<i64>(), path_parts[2].parse::<usize>()) {
-                                match get_db(&app_data_dir) {
-                                    Ok(db) => match db.lock() {
-                                        Ok(conn) => {
-                                            match conn.query_row(
-                                                "SELECT drops_json FROM scene_records WHERE id = ?1",
-                                                rusqlite::params![rid],
-                                                |row| row.get::<_, String>(0),
-                                            ) {
-                                                Ok(drops_json) => {
-                                                    let mut drops = migrate_legacy_drops(&drops_json);
-                                                    if idx < drops.len() {
-                                                        drops.remove(idx);
-                                                        let new_drops_json = serde_json::to_string(&drops).unwrap_or_default();
-                                                        match conn.execute(
-                                                            "UPDATE scene_records SET drops_json = ?2 WHERE id = ?1",
-                                                            rusqlite::params![rid, new_drops_json],
-                                                        ) {
-                                                            Ok(affected) => {
-                                                                let body = serde_json::json!({"ok": true, "affected": affected});
-                                                                resp_body = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                                                            }
-                                                            Err(e) => {
-                                                                let body = serde_json::json!({"ok": false, "error": e.to_string()});
-                                                                resp_body = format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                                                            }
-                                                        }
-                                                    } else {
-                                                        let body = serde_json::json!({"ok": false, "error": "符文索引越界"});
-                                                        resp_body = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                                                    }
-                                                }
-                                                Err(e) => {
-                                                    let body = serde_json::json!({"ok": false, "error": e.to_string()});
-                                                    resp_body = format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                                                }
-                                            }
-                                        }
-                                        Err(e) => {
-                                            let body = serde_json::json!({"ok": false, "error": e.to_string()});
-                                            resp_body = format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                                        }
-                                    }
-                                    Err(e) => {
-                                        let body = serde_json::json!({"ok": false, "error": e});
-                                        resp_body = format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                                    }
+                                [_, "drops", index] => {
+                                    let index = index.parse::<usize>().map_err(|_| bad("无效的掉落索引"))?;
+                                    let json: String = conn.query_row("SELECT drops_json FROM scene_records WHERE id=?1", [id], |r| r.get(0)).map_err(|e| server(e.to_string()))?;
+                                    let mut drops = migrate_legacy_drops(&json);
+                                    if index >= drops.len() { return Err(bad("掉落记录已变化，请刷新")); }
+                                    drops.remove(index);
+                                    let json = serde_json::to_string(&drops).map_err(|e| server(e.to_string()))?;
+                                    let affected = conn.execute("UPDATE scene_records SET drops_json=?2 WHERE id=?1", rusqlite::params![id,json]).map_err(|e| server(e.to_string()))?;
+                                    Ok(serde_json::json!({"ok": true, "affected": affected}))
                                 }
-                            } else {
-                                let body = serde_json::json!({"ok": false, "error": "无效的记录 ID 或符文索引"});
-                                resp_body = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
+                                _ => Err(bad("无效的记录操作")),
                             }
-                        } else {
-                            let body = serde_json::json!({"ok": false, "error": "不支持的 DELETE 路径"});
-                            resp_body = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n{}\r\n\r\n{}", cors_headers, body);
-                        }
+                        })();
+                        let (status, body) = match result {
+                            Ok(body) => ("200 OK", body),
+                            Err((status, error)) => (status, serde_json::json!({"ok": false, "error": error})),
+                        };
+                        resp_body = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{cors_headers}\r\n\r\n{body}");
                     } else if method == "GET" && path == "/api/preferences" {
                         match read_stats_page_preferences(&app_data_dir) {
                             Ok(preferences) => {
@@ -1810,6 +1804,7 @@ fn get_stats_data_inner(app_data_dir: &str) -> Result<StatsData, String> {
     let strategies = query_merge_strategies(&conn)?;
 
     Ok(StatsData {
+        active_record_ids: active_record_ids(&conn).map_err(|e| e.to_string())?,
         records,
         observations,
         strategies,
@@ -2097,7 +2092,7 @@ mod tests {
         let mut connection = Connection::open_in_memory().unwrap();
         connection
             .execute(
-                "CREATE TABLE scene_records (id INTEGER PRIMARY KEY, scene_name TEXT NOT NULL)",
+                "CREATE TABLE scene_records (id INTEGER PRIMARY KEY, scene_name TEXT NOT NULL, journey_id TEXT, source_id TEXT)",
                 [],
             )
             .unwrap();
@@ -2110,6 +2105,30 @@ mod tests {
                 .unwrap();
         }
 
+        super::initialize_live_recordings(&connection).unwrap();
+        connection
+            .execute(
+                "UPDATE scene_records SET journey_id='game', source_id='one' WHERE id=2",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute("INSERT INTO live_recordings VALUES ('game','one')", [])
+            .unwrap();
+        assert_eq!(
+            delete_scene_records_by_ids(&mut connection, &[3, 2]).unwrap_err(),
+            super::RECORD_IN_PROGRESS
+        );
+        assert_eq!(
+            connection
+                .query_row("SELECT COUNT(*) FROM scene_records", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+        connection
+            .execute("DELETE FROM live_recordings", [])
+            .unwrap();
         let deleted = delete_scene_records_by_ids(&mut connection, &[2, 3, 3, -1]).unwrap();
         assert_eq!(deleted, 2);
         let remaining: i64 = connection

@@ -511,6 +511,7 @@ impl TauriRuntimeBridge {
                 if let Some(failed) = active.take() {
                     let message = status.last_error.as_deref().unwrap_or("自动跟房工作流失败");
                     let _ = failed.handle.fail("room-automation-failed", message);
+                    crate::logger::report_background_error("自动跟房", message);
                 }
             }
             WorkflowPhase::Idle => {}
@@ -714,6 +715,17 @@ impl RoomAutomationManager {
         #[cfg(target_os = "windows")]
         {
             let state = app.state::<SharedState>().inner().clone();
+            if state
+                .scheme_recovery_pending
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                crate::commands::launch_scheme_recovery::recover(&state).map_err(|error| {
+                    CapabilityFailure::new("scheme-recovery", error.to_string())
+                })?;
+                state
+                    .scheme_recovery_pending
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
             let global = state
                 .configuration()
                 .snapshot()
@@ -825,8 +837,26 @@ impl RoomAutomationManager {
     pub(crate) fn save_config_with_chat_reset(
         &self,
         expected_generation: u64,
+        candidate: RoomAutomationConfig,
+        reset_chat_history: bool,
+    ) -> Result<RoomAutomationSaveOutcome, String> {
+        self.commit_config(expected_generation, candidate, reset_chat_history, true)
+    }
+
+    pub(crate) fn save_scheme_config(
+        &self,
+        expected_generation: u64,
+        candidate: RoomAutomationConfig,
+    ) -> Result<RoomAutomationSaveOutcome, String> {
+        self.commit_config(expected_generation, candidate, false, false)
+    }
+
+    fn commit_config(
+        &self,
+        expected_generation: u64,
         mut candidate: RoomAutomationConfig,
         reset_chat_history: bool,
+        may_cancel_workflow: bool,
     ) -> Result<RoomAutomationSaveOutcome, String> {
         let _config_apply = self.config_apply.lock();
         // Check while owning the same lock as shortcut/chat dispatch. A task
@@ -836,6 +866,9 @@ impl RoomAutomationManager {
             let operation = self.operation.lock();
             if !self.workflow_is_reserved() {
                 break operation;
+            }
+            if !may_cancel_workflow {
+                return Err("当前跟房任务正在运行".into());
             }
             drop(operation);
             self.cancel()?;
@@ -2148,7 +2181,10 @@ fn shortcut_dispatch_loop(
                 ),
             ),
             Ok(None) => {}
-            Err(error) => crate::logger::log_msg("WARN", "RoomAutomation", &error),
+            Err(error) => {
+                crate::logger::log_msg("WARN", "RoomAutomation", &error);
+                crate::logger::report_background_error("自动跟房", &error);
+            }
         }
     }
 }

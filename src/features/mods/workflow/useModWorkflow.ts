@@ -92,10 +92,11 @@ export function useModWorkflow(options: Options) {
   }, [discardDraft, progress, error, notice]);
 
   const editionForAccount = (account: AccountMeta | undefined): ModEdition | undefined => {
+    if (account?.auth_mode === "steam") return "Steam";
     const region = normalizeAccountRegion(account?.region);
     if (region) return region === "CN" ? "CN" : "Global";
     const edition = latest.current.catalog.pool?.accounts.find(entry => entry.account_id === account?.id)?.edition;
-    if (edition === "CN" || edition === "Global") return edition;
+    if (edition === "CN" || edition === "Global" || edition === "Steam") return edition;
     return undefined;
   };
 
@@ -108,7 +109,7 @@ export function useModWorkflow(options: Options) {
       && (!requestedEdition || editionForAccount(account) === requestedEdition));
     const account = request.installationOnly ? undefined : request.accountId ? candidates.find(account => account.id === request.accountId) : candidates[0];
     const installationOnly = request.installationOnly || (!account && request.origin === "library");
-    const edition = (requestedEdition ?? editionForAccount(account)) === "Global" ? "Global" : "CN";
+    const edition = requestedEdition ?? editionForAccount(account) ?? "CN";
     const existing = request.origin !== "library" && account ? selectedCapsuleForAccount(catalog.pool, account.id) : null;
     const source = request.source ?? (existing ? { name: existing.name, processed: existing.processed || existing.update_required } : undefined);
     const next: ModProcessingDraft = {

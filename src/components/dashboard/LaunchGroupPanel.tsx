@@ -81,7 +81,7 @@ export function LaunchGroupPanel({
           </div>
         ) : orderedGroups.map((group) => {
           const availability = inspectLaunchGroup(group, accounts, config, modCapsulePool);
-          const canLaunch = !!group.environment && availability.can_launch;
+          const canLaunch = availability.can_launch;
           const memberCount = launchGroupAccountIds(group).length;
           const isFavorite = favorites.has(group.id);
           const status = memberCount === 0
@@ -129,10 +129,10 @@ export function LaunchGroupPanel({
                   </button>
                 </div>
               </div>
-              <p className="launch-scheme-status" title={issueTitle || undefined}>{!group.environment ? (english ? "Complete setup before launching" : "完善配置后即可启动") : status}</p>
+              <p className="launch-scheme-status" title={issueTitle || undefined}>{!group.environment && canLaunch && !availability.issues.length ? (english ? "Uses account defaults" : "使用账号默认设置启动") : status}</p>
               <div className="launch-scheme-footer">
                 <button type="button" className="launch-group-panel-launch" disabled={disabled}
-                  title={issueTitle || (!group.environment ? `补全启动方案“${group.name}”` : `启动方案“${group.name}”`)}
+                  title={issueTitle || (`启动方案“${group.name}”`)}
                   aria-label={`${canLaunch ? (english ? "Launch" : "启动") : (english ? "Configure" : "完善")} ${group.name}`}
                   onClick={() => { if (!canLaunch) onEdit(group); else onLaunch(group); }}>
                   {canLaunch ? <Play size={12} aria-hidden="true" /> : <AlertTriangle size={12} aria-hidden="true" />}

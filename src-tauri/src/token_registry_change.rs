@@ -9,19 +9,27 @@ use crate::error::AppError;
 
 pub(crate) const WEB_TOKEN_VALUE_NAME: &str = "WEB_TOKEN";
 
-fn read_token(path: &str) -> Result<Vec<u8>, AppError> {
-    let key = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(path, KEY_READ)
-        .map_err(|error| AppError::RegistryError(format!("读取 WEB_TOKEN 路径失败: {error}")))?;
-    let value = key
-        .get_raw_value(WEB_TOKEN_VALUE_NAME)
-        .map_err(|error| AppError::RegistryError(format!("读取 WEB_TOKEN 失败: {error}")))?;
+fn read_token(path: &str) -> Result<Option<Vec<u8>>, AppError> {
+    let read = || {
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(path, KEY_READ)?
+            .get_raw_value(WEB_TOKEN_VALUE_NAME)
+    };
+    let value = match read() {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(AppError::RegistryError(format!(
+                "读取 WEB_TOKEN 失败: {error}"
+            )))
+        }
+    };
     if value.vtype != RegType::REG_BINARY || value.bytes.is_empty() {
         return Err(AppError::RegistryError(
             "WEB_TOKEN 必须是非空二进制值".into(),
         ));
     }
-    Ok(value.bytes)
+    Ok(Some(value.bytes))
 }
 
 fn observe(baseline: &[u8], sample: Result<Vec<u8>, String>) -> Result<bool, String> {
@@ -64,7 +72,7 @@ impl WebTokenChangeMonitor {
     ) -> Result<Self, AppError> {
         Ok(Self::start_counted(
             path.to_owned(),
-            read_token(path)?,
+            read_token(path)?.unwrap_or_default(),
             account_id,
             required_changes,
         ))
@@ -94,7 +102,15 @@ impl WebTokenChangeMonitor {
             let mut previous = baseline;
             let mut count = 0u8;
             loop {
-                let sample = read_token(&path).map_err(|error| error.to_string());
+                let sample = match read_token(&path) {
+                    Ok(Some(value)) => Ok(value),
+                    Ok(None) if previous.is_empty() => {
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        continue;
+                    }
+                    Ok(None) => Err("WEB_TOKEN 在监测期间消失".into()),
+                    Err(error) => Err(error.to_string()),
+                };
                 match count_change(&mut previous, &mut count, sample) {
                     Ok(did_change) => {
                         if did_change {
@@ -135,6 +151,10 @@ impl WebTokenChangeMonitor {
             return final_result;
         }
         result
+    }
+
+    pub(crate) fn required_changes(&self) -> u8 {
+        self.required_changes
     }
 
     pub(crate) fn changed(&self) -> Result<bool, String> {
@@ -244,6 +264,37 @@ mod tests {
         fn drop(&mut self) {
             let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
         }
+    }
+
+    #[test]
+    fn first_login_can_start_without_a_registry_value_and_needs_two_changes() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let key = TestKey::new();
+                let monitor = WebTokenChangeMonitor::capture(&key.0, "fresh-install", 2).unwrap();
+                tokio::task::yield_now().await;
+                assert_eq!(monitor.change_count(), Ok(0));
+                key.write(&[1]);
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while monitor.change_count().unwrap() == 0 {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert_eq!(monitor.changed(), Ok(false));
+                key.write(&[2]);
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while !monitor.changed().unwrap() {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            });
     }
 
     #[test]
