@@ -69,9 +69,22 @@ interface Props {
   initialAccountId?: string | null;
 }
 
+function useSettingsFileStatus(path?: string) {
+  const [result, setResult] = useState<{ path: string; exists: boolean } | null>(null);
+  useEffect(() => {
+    if (!path) return;
+    let active = true;
+    void invokeCommand<boolean>("check_saved_games_settings", { path })
+      .then(exists => { if (active) setResult({ path, exists }); })
+      .catch(() => { if (active) setResult({ path, exists: false }); });
+    return () => { active = false; };
+  }, [path]);
+  return result && result.path === path ? result.exists : null;
+}
+
 export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccount, initialTab, initialAccountId, initialRequestRevision }: Props) {
-  const { config: committedConfig, patch: patchConfig, detectSavedGamesPath, detectGlobalSavedGamesPath, detectProgramDataAgentPath, detectAppDataRoamingBnetPath, detectBrowserPath } = useGlobalConfig();
-  const { config, updateConfig, persistDraft, getDraft, hasPendingChanges, hasChanges: globalHasChanges } = useGlobalSettingsDraft({
+  const { config: committedConfig, patch: patchConfig, detectSavedGamesPath, detectGlobalSavedGamesPath, detectProgramDataAgentPath, detectAppDataRoamingBnetPath } = useGlobalConfig();
+  const { config, updateConfig, updateFields, persistDraft, getDraft, hasPendingChanges, hasChanges: globalHasChanges } = useGlobalSettingsDraft({
     open,
     committedConfig,
     readCommitted: () => useGlobalConfig.getState().config,
@@ -88,7 +101,6 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
   const minimalMode = isMinimalMode(config);
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>("accounts");
-  const [settingsJsonAvailable, setSettingsJsonAvailable] = useState<Record<"CN" | "Global", boolean | null>>({ CN: null, Global: null });
   const { windowPlacementBusy, locateWindow, recoverAllWindows } = useAuxiliaryWindowActions(
     config?.app_language,
   );
@@ -111,26 +123,9 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
     handleClearShortcut,
   } = useShortcutBindingController({ open, activeTab, config, updateConfig });
 
-  useEffect(() => {
-    let active = true;
-    const check = async (edition: "CN" | "Global", path: string | undefined) => {
-      if (!open || activeTab !== "paths" || !path) {
-        if (active) setSettingsJsonAvailable(previous => ({ ...previous, [edition]: null }));
-        return;
-      }
-      try {
-        const exists = await invokeCommand<boolean>("check_saved_games_settings", { path });
-        if (active) setSettingsJsonAvailable(previous => ({ ...previous, [edition]: exists }));
-      } catch {
-        if (active) setSettingsJsonAvailable(previous => ({ ...previous, [edition]: false }));
-      }
-    };
-    void check("CN", config?.cn_saved_games_path);
-    void check("Global", config?.global_saved_games_path);
-    return () => {
-      active = false;
-    };
-  }, [open, activeTab, config?.cn_saved_games_path, config?.global_saved_games_path]);
+  const pathsOpen = open && activeTab === "paths";
+  const cnSettings = useSettingsFileStatus(pathsOpen ? config?.cn_saved_games_path : undefined);
+  const globalSettings = useSettingsFileStatus(pathsOpen ? config?.global_saved_games_path : undefined);
 
   const [detectedPaths, setDetectedPaths] = useState<Record<string, string | null>>({});
   const {
@@ -237,18 +232,17 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
     let cancelled = false;
     void Promise.allSettled([
       detectSavedGamesPath(), detectGlobalSavedGamesPath(), detectProgramDataAgentPath(),
-      detectAppDataRoamingBnetPath(), detectBrowserPath(), invokeCommand<(string | null)[]>("detect_blizzard_paths"),
+      detectAppDataRoamingBnetPath(), invokeCommand<(string | null)[]>("detect_blizzard_paths"),
     ]).then(results => {
       if (cancelled) return;
       const value = (index: number) => results[index].status === "fulfilled" ? results[index].value : null;
-      const browser = value(4);
-      const blizzard = value(5);
+      const blizzard = value(4);
       setDetectedPaths({ battleNet: Array.isArray(blizzard) ? blizzard[0] : null, battleGame: Array.isArray(blizzard) ? blizzard[1] : null, cnSavedGames: value(0) as string | null, globalSavedGames: value(1) as string | null,
         agent: value(2) as string | null, roaming: value(3) as string | null,
-        browser: Array.isArray(browser) ? browser[0] : null });
+      });
     });
     return () => { cancelled = true; };
-  }, [open, activeTab, detectSavedGamesPath, detectGlobalSavedGamesPath, detectProgramDataAgentPath, detectAppDataRoamingBnetPath, detectBrowserPath]);
+  }, [open, activeTab, detectSavedGamesPath, detectGlobalSavedGamesPath, detectProgramDataAgentPath, detectAppDataRoamingBnetPath]);
 
   // Close / Rollback
   const handleClose = () => {
@@ -531,7 +525,10 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
             {activeTab === "paths" && config && (
               <PathsPanel
                 config={config}
-                settingsAvailable={settingsJsonAvailable}
+                clearEdition={edition => updateFields(edition === "CN"
+                  ? { cn_game_path: "", cn_battle_net_path: "", cn_saved_games_path: "" }
+                  : { global_game_path: "", global_saved_games_path: "" })}
+                settingsAvailable={{ CN: cnSettings, Global: globalSettings }}
                 detectedPaths={detectedPaths}
                 updateConfig={updateConfig}
                 pickFile={pickFile}

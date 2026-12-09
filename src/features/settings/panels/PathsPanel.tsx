@@ -1,3 +1,4 @@
+import { BrowserPathField } from "../../../components/config/BrowserPathField";
 import { DetectedPathButton } from "../../../components/config/DetectedPathButton";
 import "./corePanels.css";
 import { SteamPathField } from "../../../components/accounts/SteamPathField";
@@ -15,6 +16,7 @@ type InstallationPathField =
 
 interface PathsPanelProps {
   config: GlobalConfig;
+  clearEdition: (edition: "CN" | "Global") => void;
   settingsAvailable: Record<"CN" | "Global", boolean | null>;
   detectedPaths: Record<string, string | null>;
   updateConfig: (updater: (config: GlobalConfig) => void) => void;
@@ -25,7 +27,7 @@ interface PathsPanelProps {
 
 interface InstallationProfileFieldsProps extends Pick<
   PathsPanelProps,
-  "config" | "updateConfig" | "pickFile" | "pickFolder" | "applyDetectedPath"
+  "config" | "clearEdition" | "pickFile" | "pickFolder" | "applyDetectedPath"
 > {
   edition: "CN" | "Global";
   settingsAvailable: boolean | null;
@@ -38,7 +40,7 @@ function InstallationProfileFields({
   config,
   settingsAvailable,
   detectedPaths, detectedSavedGames,
-  updateConfig,
+  clearEdition,
   pickFile,
   pickFolder,
   applyDetectedPath,
@@ -53,14 +55,6 @@ function InstallationProfileFields({
     || (isCn && Boolean(config.cn_battle_net_path));
   const profileComplete = Boolean(config[fields.game].trim() && (!isCn || config.cn_battle_net_path?.trim()));
 
-  const clearProfile = () => {
-    updateConfig(next => {
-      if (isCn) next.cn_battle_net_path = "";
-      next[fields.game] = "";
-      next[fields.savedGames] = "";
-    });
-  };
-
   return (
     <div className="space-y-2 border-t border-border-default/50 pt-3">
       <div className="flex items-center justify-between gap-3">
@@ -72,7 +66,7 @@ function InstallationProfileFields({
               : (en ? "Asia, Americas, and Europe. Token or Steam. The configuration folder is only used for per-account graphics settings." : "亚/美/欧服共用，支持 Token 或 Steam；配置目录仅用于账号独立画质。")}
           </p>
         </div>
-        {hasConfiguration && <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={clearProfile}>清除此版本</Button>}
+        {hasConfiguration && <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={() => clearEdition(edition)}>清除此版本</Button>}
       </div>
 
       {hasConfiguration && !profileComplete && (
@@ -105,8 +99,8 @@ function InstallationProfileFields({
       </label>
       <div className="path-input-row">
         <input id={`path-${fields.savedGames}`} aria-label={`${label}配置目录`} title={config[fields.savedGames]} placeholder={`最终选择 Diablo II Resurrected${isCn ? " (CN)" : ""}`} type="text" value={config[fields.savedGames]} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
-        <Button aria-label={`浏览${label}配置目录`} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFolder(fields.savedGames, `${label}配置目录`)}>浏览</Button>
         <DetectedPathButton en={en} path={detectedSavedGames} current={config[fields.savedGames]} onSelect={path => applyDetectedPath(fields.savedGames, path)} />
+        <Button aria-label={`浏览${label}配置目录`} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFolder(fields.savedGames, `${label}配置目录`)}>浏览</Button>
       </div>
 
 
@@ -125,6 +119,7 @@ function InstallationProfileFields({
 }
 
 export function PathsPanel({
+  clearEdition,
   config,
   settingsAvailable,
   detectedPaths,
@@ -142,9 +137,9 @@ export function PathsPanel({
           edition="CN"
           config={config}
           settingsAvailable={settingsAvailable.CN}
+          clearEdition={clearEdition}
           detectedPaths={detectedPaths}
           detectedSavedGames={detectedPaths.cnSavedGames}
-          updateConfig={updateConfig}
           pickFile={pickFile}
           pickFolder={pickFolder}
           applyDetectedPath={applyDetectedPath}
@@ -154,9 +149,9 @@ export function PathsPanel({
           edition="Global"
           config={config}
           settingsAvailable={settingsAvailable.Global}
+          clearEdition={clearEdition}
           detectedPaths={detectedPaths}
           detectedSavedGames={detectedPaths.globalSavedGames}
-          updateConfig={updateConfig}
           pickFile={pickFile}
           pickFolder={pickFolder}
           applyDetectedPath={applyDetectedPath}
@@ -173,37 +168,14 @@ export function PathsPanel({
             <label htmlFor={`path-${field}`} className="text-xs text-text-muted block">{label}</label>
             <div className="path-input-row">
               <input id={`path-${field}`} aria-label={label} title={config[field]} placeholder={en ? "Choose a folder" : "浏览选择目录"} type="text" value={config[field]} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
-              <Button aria-label={`浏览${label}`} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFolder(field, dialogTitle)}>浏览</Button>
               <DetectedPathButton en={en} path={detectedPaths[detectedKey]} current={config[field]} onSelect={path => applyDetectedPath(field, path)} />
+              <Button aria-label={`浏览${label}`} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFolder(field, dialogTitle)}>浏览</Button>
             </div>
           </div>
         ))}
 
-        <div className="space-y-2">
-          <label htmlFor="path-browser" className="text-xs text-text-muted block">隔离浏览器 (Edge/Chrome.exe)</label>
-          <div className="path-input-row">
-            <input id="path-browser" aria-label="独立隔离浏览器程序 (Edge/Chrome.exe)" title={config.browser_path} placeholder={en ? "Choose msedge.exe or chrome.exe" : "选择 msedge.exe 或 chrome.exe"} type="text" value={config.browser_path} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
-            <Button aria-label="浏览隔离浏览器程序" size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFile("browser_path", "chrome.exe/msedge.exe", ["exe"])}>浏览</Button>
-            <DetectedPathButton en={en} path={detectedPaths.browser} current={config["browser_path"]} onSelect={path => applyDetectedPath("browser_path", path)} />
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between pt-1">
-          <div>
-            <span className="text-sm font-semibold text-text-secondary">隔离浏览器类型</span>
-            <p className="text-2xs text-text-muted">当前选择的沙箱浏览器品牌</p>
-          </div>
-          <select
-            aria-label="隔离浏览器类型"
-            value={config.browser_type}
-            onChange={event => updateConfig(next => { next.browser_type = event.target.value; })}
-            className="h-[28px] px-2.5 rounded-lg bg-surface-hover border border-border-default text-text-primary text-xs"
-          >
-            <option value="">未指定</option>
-            <option value="chrome">Google Chrome</option>
-            <option value="edge">Microsoft Edge</option>
-          </select>
-        </div>
+        <BrowserPathField type={config.browser_type} path={config.browser_path} en={en}
+          onChange={(type, path) => updateConfig(next => { next.browser_type = type; next.browser_path = path; })} />
       </details>
     </div>
   );

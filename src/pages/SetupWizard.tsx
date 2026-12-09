@@ -1,7 +1,8 @@
+import { BrowserPathField } from "../components/config/BrowserPathField";
 import { DetectedPathButton } from "../components/config/DetectedPathButton";
 import React, { useEffect, useState } from "react";
 import { SteamPathField, type SteamInstallation } from "../components/accounts/SteamPathField";
-import { FolderOpen, HardDrive, Save, Search, ArrowRight, Wrench, AlertTriangle, Globe } from "lucide-react";
+import { FolderOpen, HardDrive, Save, ArrowRight, Wrench, AlertTriangle, Globe } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invokeCommand } from "../platform/tauri";
 import { useGlobalConfig } from "../store/globalConfig";
@@ -62,36 +63,13 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     setCurrentStep(edition === "Global" ? 3 : 0);
   };
 
-  const handleSelectBrowser = async (btype: "chrome" | "edge") => {
-    try {
-      const path = await invokeCommand<string | null>("detect_browser_path_by_type", { browserType: btype });
-      if (path) {
-        setConfig(c => ({ ...c, browser_path: path, browser_type: btype }));
-        showToast("success", `自动检测并选择 ${btype === "edge" ? "Microsoft Edge" : "Google Chrome"} 成功`);
-      } else {
-        showToast("warning", `未检测到 ${btype === "edge" ? "Microsoft Edge" : "Google Chrome"} 的默认路径，请手动选择`);
-        const sel = await open({
-          multiple: false,
-          filters: [{ name: btype === "edge" ? "msedge.exe" : "chrome.exe", extensions: ["exe"] }]
-        });
-        if (sel) {
-          setConfig(c => ({ ...c, browser_path: sel as string, browser_type: btype }));
-          showToast("success", `手动选择 ${btype === "edge" ? "Microsoft Edge" : "Google Chrome"} 成功`);
-        }
-      }
-    } catch (e) {
-      showToast("error", `检测或选择浏览器失败: ${e}`);
-    }
-  };
-
   useEffect(() => {
     (async () => {
-      const cnSavedGames = await detectSavedGamesPath();
-      const globalSavedGames = await detectGlobalSavedGamesPath();
-      const agent = await detectProgramDataAgentPath();
-      const roaming = await detectAppDataRoamingBnetPath();
-      const browser = await detectBrowserPath();
-      const blizzard = await invokeCommand<(string | null)[]>("detect_blizzard_paths").catch(() => null);
+      const [cnSavedGames, globalSavedGames, agent, roaming, browser, blizzard] = await Promise.all([
+        detectSavedGamesPath(), detectGlobalSavedGamesPath(), detectProgramDataAgentPath(),
+        detectAppDataRoamingBnetPath(), detectBrowserPath(),
+        invokeCommand<(string | null)[]>("detect_blizzard_paths").catch(() => null),
+      ]);
       setDetected({
         battleNet: blizzard?.[0] ?? null, battleGame: blizzard?.[1] ?? null,
         cnSavedGames, globalSavedGames, agent, roaming,
@@ -103,7 +81,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
         global_saved_games_path: p.global_saved_games_path || globalSavedGames || "",
         program_data_agent_path: p.program_data_agent_path || agent || "",
         app_data_roaming_bnet_path: p.app_data_roaming_bnet_path || roaming || "",
-        browser_path: p.browser_path || (browser ? browser[0] : ""),
+        browser_path: p.browser_path || (!p.browser_type && browser ? browser[0] : ""),
         browser_type: p.browser_type || (browser ? browser[1] : ""),
       }));
     })();
@@ -380,44 +358,8 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
           </div>
 
           {current.key === "browser_path" ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleSelectBrowser("chrome")}
-                  className="flex flex-col items-center justify-center p-4 rounded-card transition-all duration-200 ease-out active:scale-[0.97]"
-                  style={{
-                    background: config.browser_type === "chrome" ? "rgb(var(--accent-rgb) / 0.08)" : "var(--surface-hover)",
-                    border: config.browser_type === "chrome" ? "1px solid rgb(var(--accent-rgb) / 0.22)" : "1px solid var(--border-default)",
-                  }}
-                >
-                  <Globe size={18} className="mb-2 text-text-secondary" />
-                  <span className="text-xs font-semibold text-text-primary">Google Chrome</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleSelectBrowser("edge")}
-                  className="flex flex-col items-center justify-center p-4 rounded-card transition-all duration-200 ease-out active:scale-[0.97]"
-                  style={{
-                    background: config.browser_type === "edge" ? "rgb(var(--accent-rgb) / 0.08)" : "var(--surface-hover)",
-                    border: config.browser_type === "edge" ? "1px solid rgb(var(--accent-rgb) / 0.22)" : "1px solid var(--border-default)",
-                  }}
-                >
-                  <Globe size={18} className="mb-2 text-text-secondary" />
-                  <span className="text-xs font-semibold text-text-primary">Microsoft Edge</span>
-                </button>
-              </div>
-
-              {config.browser_path && (
-                <div className="p-3 rounded-card text-xs font-mono break-all leading-relaxed text-text-secondary"
-                  style={{ background: "var(--surface-hover)", border: "1px solid var(--border-default)" }}>
-                  <p className="micro-meta mb-1">浏览器路径</p>
-                  {config.browser_path}
-                </div>
-              )}
-            </div>
+            <BrowserPathField type={config.browser_type} path={config.browser_path} en={en} disabled={saving}
+              onChange={(type, path) => setConfig(c => ({ ...c, browser_type: type, browser_path: path }))} />
           ) : (
             <div className="flex items-center gap-2">
               <input
@@ -426,15 +368,16 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
                 value={current.value} onChange={e=>current.setValue(e.target.value)}
                 placeholder={current.placeholder}
               />
+              <DetectedPathButton path={current.detected} current={current.value} en={en} disabled={saving} onSelect={current.setValue} />
               <button disabled={saving} aria-label={en ? "Browse" : "浏览"} onClick={async ()=>{
                 try {
                   if(current.isFile){ const sel=await open({multiple:false,filters:[{name:"可执行文件",extensions:["exe"]}]}); if(sel)current.setValue(sel as string); }
                   else { const sel=await open({directory:true,multiple:false}); if(sel)current.setValue(sel as string); }
                 }catch(e){showToast("error",`选择失败:${e}`);}
               }}
-                className="icon-btn h-9 w-9 shrink-0"
+                className="h-9 px-3 rounded-lg shrink-0"
                 style={{ border: "1px solid var(--border-default)" }}>
-                <Search size={15}/>
+                {en ? "Browse" : "浏览"}
               </button>
             </div>
           )}
@@ -444,7 +387,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
               onChange={steam_path => setConfig(previous => ({ ...previous, steam_path }))} />
             {steamError && <p role="alert" className="text-xs text-warning">{steamError}</p>}
           </div>}
-          {current.key !== "browser_path" && <DetectedPathButton path={current.detected} current={current.value} en={en} disabled={saving} onSelect={current.setValue} />}
+
 
           {(current.key === "cn_saved_games_path" || current.key === "global_saved_games_path")
             && settingsJsonAvailable[current.key === "cn_saved_games_path" ? "CN" : "Global"] === false && (

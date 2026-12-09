@@ -4018,7 +4018,7 @@ fn prepare_global_config_with_retired_accounts(
     Ok(cfg)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn check_saved_games_settings(path: String) -> bool {
     saved_games_settings_exists(Path::new(&path))
 }

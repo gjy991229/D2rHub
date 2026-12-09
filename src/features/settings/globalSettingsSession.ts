@@ -34,7 +34,7 @@ export class GlobalSettingsSession {
     return next;
   }
 
-  private apply(patch: GlobalConfigPatch): void {
+  apply(patch: GlobalConfigPatch): void {
     for (const key of Object.keys(patch) as ConfigKey[]) {
       this.edits.set(key, { value: structuredClone(patch[key]), revision: ++this.revision });
     }

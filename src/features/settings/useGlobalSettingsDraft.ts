@@ -12,8 +12,8 @@ interface Options {
 
 export function useGlobalSettingsDraft({ open, committedConfig, readCommitted, persistPatch }: Options) {
   const [revision, refresh] = useReducer((value: number) => value + 1, 0);
-  const reference = useRef({ open, session: new GlobalSettingsSession(committedConfig) });
-  if (reference.current.open !== open) {
+  const reference = useRef<{ open: boolean; session: GlobalSettingsSession } | null>(null);
+  if (reference.current?.open !== open) {
     reference.current = { open, session: new GlobalSettingsSession(committedConfig) };
   }
   const session = reference.current.session;
@@ -39,6 +39,11 @@ export function useGlobalSettingsDraft({ open, committedConfig, readCommitted, p
   return {
     config,
     updateConfig,
+    updateFields: (patch: GlobalConfigPatch) => {
+      session.apply(patch);
+      session.rebase(readCommitted());
+      refresh();
+    },
     persistDraft,
     getDraft: () => {
       session.rebase(readCommitted());

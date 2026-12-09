@@ -9,7 +9,7 @@ it("offers only detected paths and gives each browser action a distinct name", (
   const pickFolder = vi.fn();
   const applyDetectedPath = vi.fn();
   const path = "D:\\Games\\A very long installation directory\\Diablo II Resurrected";
-  render(<PathsPanel config={{ cn_game_path: path, cn_saved_games_path: "", cn_battle_net_path: "", global_game_path: "",
+  render(<PathsPanel clearEdition={vi.fn()} config={{ cn_game_path: path, cn_saved_games_path: "", cn_battle_net_path: "", global_game_path: "",
     global_saved_games_path: "", program_data_agent_path: "", app_data_roaming_bnet_path: "", browser_path: "", browser_type: "" } as GlobalConfig}
     settingsAvailable={{ CN: true, Global: null }} detectedPaths={{ cnSavedGames: "C:\\Saves", globalSavedGames: null }}
     updateConfig={vi.fn()} pickFile={vi.fn()} pickFolder={pickFolder} applyDetectedPath={applyDetectedPath} />);

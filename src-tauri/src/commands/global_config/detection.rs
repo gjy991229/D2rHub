@@ -200,7 +200,7 @@ pub fn detect_browser_path() -> Option<(String, String)> {
 }
 
 /// 根据选择的浏览器类型自动探测路径。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn detect_browser_path_by_type(browser_type: String) -> Option<String> {
     detect_browser(&browser_type)
 }
