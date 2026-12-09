@@ -420,7 +420,15 @@ fn publish_catalog(
     *current = Some(candidate.clone());
     Ok((candidate, warning))
 }
-fn select_catalog(current: Catalog, candidate: Catalog) -> Result<Catalog, String> {
+fn select_catalog(current: Catalog, mut candidate: Catalog) -> Result<Catalog, String> {
+    if current.revision == candidate.revision {
+        // Local projections of a resource release carry the bundling Hub's compatibility range.
+        // The release metadata, mirrors and every payload must still match.
+        candidate.hub_min.clone_from(&current.hub_min);
+        candidate
+            .hub_max_exclusive
+            .clone_from(&current.hub_max_exclusive);
+    }
     let (current, candidate) = if current.revision > candidate.revision {
         (candidate, current)
     } else {
@@ -809,6 +817,16 @@ mod tests {
             cache.lock().unwrap().as_ref().unwrap().revision,
             known.revision + 1
         );
+    }
+
+    #[test]
+    fn cached_resource_ranges_can_differ_but_payloads_cannot() {
+        let bundled: Catalog = serde_json::from_str(EMBEDDED).unwrap();
+        let mut previous = bundled.clone();
+        previous.hub_max_exclusive = "0.9.124".into();
+        assert!(select_catalog(bundled.clone(), previous.clone()).is_ok());
+        previous.assets[0].size += 1;
+        assert!(select_catalog(bundled, previous).is_err());
     }
 
     #[test]

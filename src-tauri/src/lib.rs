@@ -301,6 +301,7 @@ pub fn run() {
             commands::global_config::detection::cancel_saved_games_scan,
             commands::global_config::detection::prepare_saved_games_folder,
             infrastructure::steam::get_steam_installation,
+            infrastructure::steam::detect_steam_path,
             commands::account::save_steam_password,
             commands::global_config::check_saved_games_settings,
             commands::global_config::validate_config_path_selection,

@@ -54,6 +54,7 @@ const APP_COMMANDS: &[&str] = &[
     "cancel_saved_games_scan",
     "prepare_saved_games_folder",
     "get_steam_installation",
+    "detect_steam_path",
     "save_steam_password",
     "check_saved_games_settings",
     "validate_config_path_selection",

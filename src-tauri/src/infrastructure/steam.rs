@@ -19,6 +19,24 @@ const APP_ID: u32 = 2536520;
 
 type Accounts = BTreeMap<String, BTreeMap<String, String>>;
 
+#[tauri::command(async)]
+pub(crate) fn detect_steam_path() -> Option<String> {
+    [
+        r"C:\Program Files (x86)\Steam\steam.exe",
+        r"C:\Program Files\Steam\steam.exe",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .find(|exe| exe.is_file())
+    .or_else(|| {
+        steamlocate::SteamDir::locate()
+            .ok()
+            .map(|dir| dir.path().join("steam.exe"))
+            .filter(|exe| exe.is_file())
+    })
+    .map(|exe| exe.to_string_lossy().into_owned())
+}
+
 pub(crate) fn installation(configured: &str) -> Result<steamlocate::SteamDir, AppError> {
     let configured = configured.trim().trim_matches('"');
     if !configured.is_empty() {

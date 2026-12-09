@@ -37,6 +37,7 @@ export const TAURI_COMMANDS = [
   "cancel_saved_games_scan",
   "prepare_saved_games_folder",
     "get_steam_installation",
+    "detect_steam_path",
     "save_steam_password",
   "detect_program_data_agent_path",
   "detect_saved_games_path",

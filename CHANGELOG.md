@@ -1,3 +1,7 @@
+# v0.9.125-beta.8
+
+- 修复 Hub Mod 加工和下载页，优化存档检索与 Steam 路径识别，详见[测试版说明](docs/releases/v0.9.125-beta.8.md)。
+
 # v0.9.125-beta.7
 
 - Steam 账号重新配置与账密迁移、存档目录检索及画质模板、r9 声纹兼容，详见[测试版说明](docs/releases/v0.9.125-beta.7.md)。

@@ -61,9 +61,28 @@ pub(crate) fn repair_auxiliary_path(
         .ok_or_else(|| AppError::ConfigReadError("配置尚未加载".into()))
 }
 
+mod ntfs;
+
+fn is_saved_games_name(name: &std::ffi::OsStr) -> bool {
+    name.eq_ignore_ascii_case("Saved Games") || name == "保存的游戏"
+}
+
 const GAME_NAMES: [&str; 2] = ["Diablo II Resurrected", "Diablo II Resurrected (CN)"];
 
 fn default_saved_games() -> Option<PathBuf> {
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_SavedGames, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY},
+    };
+    if let Ok(raw) =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_SavedGames, KF_FLAG_DONT_VERIFY, None) }
+    {
+        let path = unsafe { raw.to_string() };
+        unsafe { CoTaskMemFree(Some(raw.0.cast())) };
+        if let Ok(path) = path {
+            return Some(PathBuf::from(path));
+        }
+    }
     dirs::home_dir().map(|home| home.join("Saved Games"))
 }
 
@@ -128,9 +147,7 @@ fn scan_drive(
             return Err("检索已取消".into());
         }
         progress();
-        let saved = folder
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("Saved Games") || n == "保存的游戏");
+        let saved = folder.file_name().is_some_and(is_saved_games_name);
         let Ok(entries) = std::fs::read_dir(folder) else {
             continue;
         };
@@ -163,6 +180,7 @@ fn scan_drive(
 #[tauri::command(async)]
 pub fn scan_saved_games(
     id: String,
+    deep: Option<bool>,
     progress: tauri::ipc::Channel<ScanProgress>,
 ) -> Result<[Vec<String>; 2], String> {
     use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
@@ -184,35 +202,61 @@ pub fn scan_saved_games(
             )
             .collect();
         let mut found = [Vec::new(), Vec::new()];
+        let mut add_folder = |saved: PathBuf| {
+            for (index, name) in GAME_NAMES.iter().enumerate() {
+                let dir = saved.join(name);
+                if dir.is_dir() {
+                    found[index].push(dir.to_string_lossy().into_owned());
+                }
+            }
+        };
+        if let Some(saved) = default_saved_games() {
+            add_folder(saved);
+        }
+        for drive in &roots {
+            for name in ["Saved Games", "保存的游戏"] {
+                add_folder(Path::new(drive).join(name));
+            }
+            if let Ok(profiles) = std::fs::read_dir(Path::new(drive).join("Users")) {
+                for profile in profiles.flatten() {
+                    add_folder(profile.path().join("Saved Games"));
+                }
+            }
+        }
         let mut count = 0;
         for (completed, drive) in roots.iter().enumerate() {
             let mut last = None;
-            scan_drive(
-                Path::new(drive),
-                &cancelled,
-                || {
-                    count += 1;
-                    if last.is_none_or(|time: std::time::Instant| time.elapsed().as_millis() >= 200)
+            if !deep.unwrap_or(false) {
+                break;
+            }
+            let mut report = || {
+                count += 1;
+                if last.is_none_or(|time: std::time::Instant| time.elapsed().as_millis() >= 200) {
+                    if progress
+                        .send(ScanProgress {
+                            drive: drive.clone(),
+                            completed,
+                            total: roots.len(),
+                            directories: count,
+                        })
+                        .is_err()
                     {
-                        if progress
-                            .send(ScanProgress {
-                                drive: drive.clone(),
-                                completed,
-                                total: roots.len(),
-                                directories: count,
-                            })
-                            .is_err()
-                        {
-                            cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        last = Some(std::time::Instant::now());
+                        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
-                },
-                &mut found,
-            )?;
+                    last = Some(std::time::Instant::now());
+                }
+            };
+            if let Some(indexed) = ntfs::scan(Path::new(drive), &cancelled, &mut report) {
+                for (target, paths) in found.iter_mut().zip(indexed) {
+                    target.extend(paths);
+                }
+            } else {
+                scan_drive(Path::new(drive), &cancelled, report, &mut found)?;
+            }
         }
         for paths in &mut found {
-            paths.sort();
+            paths.sort_by_key(|p| p.to_lowercase());
+            paths.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         }
         Ok(found)
     })();
@@ -223,6 +267,29 @@ pub fn scan_saved_games(
 #[cfg(test)]
 mod saved_games_tests {
     use super::*;
+
+    #[test]
+    fn quick_search_includes_detected_folders_without_walking_the_volume() {
+        let start = std::time::Instant::now();
+        let results = scan_saved_games(
+            "quick-test".into(),
+            Some(false),
+            tauri::ipc::Channel::new(|_| panic!("quick search started a volume walk")),
+        )
+        .unwrap();
+        for (index, paths) in results.iter().enumerate() {
+            if let Some(expected) = detect_saved_games_path_for_edition(index == 1) {
+                assert!(paths
+                    .iter()
+                    .any(|path| path.eq_ignore_ascii_case(&expected)));
+            }
+        }
+        eprintln!(
+            "Quick search: {} locations in {:?}",
+            results.iter().map(Vec::len).sum::<usize>(),
+            start.elapsed()
+        );
+    }
 
     #[test]
     fn scan_matches_only_game_directories_directly_under_saved_games() {
