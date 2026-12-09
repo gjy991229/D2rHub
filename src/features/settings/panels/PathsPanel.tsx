@@ -1,3 +1,4 @@
+import { DetectedPathButton } from "../../../components/config/DetectedPathButton";
 import "./corePanels.css";
 import { SteamPathField } from "../../../components/accounts/SteamPathField";
 import { ShieldAlert } from "lucide-react";
@@ -68,7 +69,7 @@ function InstallationProfileFields({
           <p className="text-2xs text-text-muted mt-0.5">
             {isCn
               ? (en ? "Battle.net or Token. The configuration folder is only used for per-account graphics settings." : "支持战网或 Token；配置目录仅用于账号独立画质。")
-              : (en ? "Asia, Americas, and Europe. Token only. The configuration folder is only used for per-account graphics settings." : "亚/美/欧服共用，仅 Token；配置目录仅用于账号独立画质。")}
+              : (en ? "Asia, Americas, and Europe. Token or Steam. The configuration folder is only used for per-account graphics settings." : "亚/美/欧服共用，支持 Token 或 Steam；配置目录仅用于账号独立画质。")}
           </p>
         </div>
         {hasConfiguration && <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={clearProfile}>清除此版本</Button>}
@@ -85,21 +86,19 @@ function InstallationProfileFields({
           <label htmlFor="path-cn-bnet" className="text-xs text-text-muted block">国服战网客户端 (Battle.net.exe)</label>
           <div className="path-input-row">
             <input id="path-cn-bnet" aria-label="国服战网客户端 (Battle.net.exe)" title={config.cn_battle_net_path} placeholder={en ? "Choose Battle.net.exe" : "最终选择 Battle.net.exe"} type="text" value={config.cn_battle_net_path} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
-            {detectedPaths.battleNet && <Button size="sm" title={detectedPaths.battleNet} onClick={() => applyDetectedPath("cn_battle_net_path", detectedPaths.battleNet)}>{en ? "Use registered path" : "使用登记路径"}</Button>}
+            <DetectedPathButton en={en} path={detectedPaths.battleNet} current={config["cn_battle_net_path"]} onSelect={path => applyDetectedPath("cn_battle_net_path", path)} />
         <Button aria-label="浏览国服战网客户端" size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFile("cn_battle_net_path", "国服 Battle.net.exe", ["exe"])}>浏览</Button>
           </div>
-          <p className="text-2xs text-text-muted">最终应选择：Battle.net.exe；前缀路径不限。</p>
         </>
       )}
 
       <label htmlFor={`path-${fields.game}`} className="text-xs text-text-muted block">游戏安装目录</label>
       <div className="path-input-row">
         <input id={`path-${fields.game}`} aria-label={`${label}游戏安装目录`} title={config[fields.game]} placeholder={en ? "Choose Diablo II Resurrected (containing D2R.exe)" : "最终选择 游戏文件夹（包含 D2R.exe）"} type="text" value={config[fields.game]} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
-        {detectedPaths.battleGame && <Button size="sm" title={detectedPaths.battleGame} onClick={() => applyDetectedPath(fields.game, detectedPaths.battleGame)}>{en ? "Use registered path" : "使用登记路径"}</Button>}
+        <DetectedPathButton en={en} path={detectedPaths.battleGame} current={config[fields.game]} onSelect={path => applyDetectedPath(fields.game, path)} />
         <Button aria-label={`浏览${label}游戏安装目录`} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFolder(fields.game, `${label}游戏安装目录`)}>浏览</Button>
       </div>
 
-      <p className="text-2xs text-text-muted">最终应选择：含 D2R.exe 的文件夹，文件夹名称和路径不限。</p>
 
       <label htmlFor={`path-${fields.savedGames}`} className="text-xs text-text-muted block">
         配置目录（可选） · Diablo II Resurrected{isCn ? " (CN)" : ""}
@@ -107,12 +106,11 @@ function InstallationProfileFields({
       <div className="path-input-row">
         <input id={`path-${fields.savedGames}`} aria-label={`${label}配置目录`} title={config[fields.savedGames]} placeholder={`最终选择 Diablo II Resurrected${isCn ? " (CN)" : ""}`} type="text" value={config[fields.savedGames]} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
         <Button aria-label={`浏览${label}配置目录`} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFolder(fields.savedGames, `${label}配置目录`)}>浏览</Button>
-        <Button aria-label={`使用探测到的${label}配置目录`} title={detectedSavedGames || (en ? "No default folder found. Browse to choose one." : "未探测到默认目录，请浏览选择")} disabled={!detectedSavedGames} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => applyDetectedPath(fields.savedGames, detectedSavedGames)}>{en ? "Use default" : "使用默认目录"}</Button>
+        <DetectedPathButton en={en} path={detectedSavedGames} current={config[fields.savedGames]} onSelect={path => applyDetectedPath(fields.savedGames, path)} />
       </div>
 
 
 
-      <p className="text-2xs text-text-muted">最终应选择：Diablo II Resurrected{isCn ? " (CN)" : ""} 文件夹；前缀路径不限，不要求 Settings.json。</p>
 
       {settingsAvailable === false && (
         <div className="flex items-start gap-2 px-3 py-2.5 rounded-lg" style={{ background: "var(--toast-warning-bg)", border: "1px solid var(--toast-warning-border)" }}>
@@ -166,7 +164,7 @@ export function PathsPanel({
       </div>
 
       <details className="spatial-panel p-3 space-y-2">
-        <summary className="settings-advanced-summary">辅助路径与浏览器 <span>自动探测不正确时再调整</span></summary>
+        <summary className="settings-advanced-summary">辅助路径与浏览器 <span>按需修改</span></summary>
         {([
           ["program_data_agent_path", "Agent.exe 目录", "Agent 目录", "agent"],
           ["app_data_roaming_bnet_path", "Battle.net 数据目录", "Roaming 战网目录", "roaming"],
@@ -174,9 +172,9 @@ export function PathsPanel({
           <div className="space-y-2" key={field}>
             <label htmlFor={`path-${field}`} className="text-xs text-text-muted block">{label}</label>
             <div className="path-input-row">
-              <input id={`path-${field}`} aria-label={label} title={config[field]} placeholder={en ? "Detect automatically or browse" : "自动探测，或浏览选择"} type="text" value={config[field]} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
+              <input id={`path-${field}`} aria-label={label} title={config[field]} placeholder={en ? "Choose a folder" : "浏览选择目录"} type="text" value={config[field]} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
               <Button aria-label={`浏览${label}`} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFolder(field, dialogTitle)}>浏览</Button>
-              <Button aria-label={`使用探测到的${label}`} title={detectedPaths[detectedKey] || (en ? "No default folder found. Browse to choose one." : "未探测到默认目录，请浏览选择")} disabled={!detectedPaths[detectedKey]} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => applyDetectedPath(field, detectedPaths[detectedKey])}>探测</Button>
+              <DetectedPathButton en={en} path={detectedPaths[detectedKey]} current={config[field]} onSelect={path => applyDetectedPath(field, path)} />
             </div>
           </div>
         ))}
@@ -186,7 +184,7 @@ export function PathsPanel({
           <div className="path-input-row">
             <input id="path-browser" aria-label="独立隔离浏览器程序 (Edge/Chrome.exe)" title={config.browser_path} placeholder={en ? "Choose msedge.exe or chrome.exe" : "选择 msedge.exe 或 chrome.exe"} type="text" value={config.browser_path} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
             <Button aria-label="浏览隔离浏览器程序" size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFile("browser_path", "chrome.exe/msedge.exe", ["exe"])}>浏览</Button>
-            <Button aria-label="使用探测到的隔离浏览器" title={detectedPaths.browser || (en ? "No browser found. Browse to choose one." : "未探测到浏览器，请浏览选择")} disabled={!detectedPaths.browser} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => applyDetectedPath("browser_path", detectedPaths.browser)}>探测</Button>
+            <DetectedPathButton en={en} path={detectedPaths.browser} current={config["browser_path"]} onSelect={path => applyDetectedPath("browser_path", path)} />
           </div>
         </div>
 

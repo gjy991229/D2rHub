@@ -420,7 +420,26 @@ pub fn get_hub_mod_settings(
     let root = mod_root(state.inner(), &edition, &mod_name)?;
     settings(&root, &mod_name)
 }
-#[tauri::command]
+#[tauri::command(async)]
+pub fn sync_hub_mod_data_version(
+    state: tauri::State<'_, SharedState>,
+    edition: String,
+    mod_name: String,
+) -> Result<HubModSettings, String> {
+    let _lease = state.mod_mutations().try_acquire()?;
+    let game = crate::lightweight_mod::game_path(state.inner(), &edition)?;
+    let root = safe_root(&game.join("mods"), &mod_name)?;
+    ensure_closed()?;
+    let next = crate::mod_resources::game_version(&game)
+        .map_err(|e| format!("读取 {} 中的游戏版本失败：{e}", game.display()))?;
+    let current = settings(&root, &mod_name)?.ok_or("仅 Hub Mod 及其加工成品支持版本同步")?;
+    if current.game_data_version == next {
+        return Ok(current);
+    }
+    save(&root, &mod_name, &next, &current.etag)
+}
+
+#[tauri::command(async)]
 pub fn save_hub_mod_data_version(
     state: tauri::State<'_, SharedState>,
     edition: String,

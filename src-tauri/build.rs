@@ -143,6 +143,7 @@ const APP_COMMANDS: &[&str] = &[
     "save_mod_waypoints",
     "get_hub_mod_settings",
     "save_hub_mod_data_version",
+    "sync_hub_mod_data_version",
     "add_mod_capsule",
     "update_mod_capsule",
     "delete_mod_capsule",

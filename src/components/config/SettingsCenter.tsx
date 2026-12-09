@@ -388,6 +388,10 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
         await validatePathSelection(field, sel as string);
         updateConfig(c => {
           (c as any)[field] = sel;
+          if (field === "browser_path") {
+            const exe = String(sel).split(/[\\/]/).pop()?.toLowerCase();
+            if (exe === "msedge.exe" || exe === "chrome.exe") c.browser_type = exe === "msedge.exe" ? "edge" : "chrome";
+          }
         });
       }
     } catch (e) {
@@ -423,6 +427,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
       }
       updateConfig(c => {
         (c as any)[field] = value;
+          if (field === "browser_path") c.browser_type = value.toLowerCase().endsWith("msedge.exe") ? "edge" : "chrome";
       });
       showToast("success", "成功自动应用检测到的路径");
     } else {

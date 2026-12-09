@@ -20,6 +20,14 @@ describe("Hub product settings", () => {
     await screen.findByText("已保存，重新启动游戏后生效。");
     expect(invoke).toHaveBeenLastCalledWith("save_hub_mod_data_version", { edition: "CN", modName: "MyLiteAudio", gameDataVersion: "93855", etag: "before" });
   });
+  it("syncs the expanded Mod to the installed game build", async () => {
+    render(<HubModSettings edition="Global" modName="BoHub" en={false} disabled={false} />);
+    const button = await screen.findByRole("button", { name: "同步游戏版本" });
+    invoke.mockResolvedValueOnce({ ...config(), game_data_version: "93856" });
+    fireEvent.click(button);
+    await screen.findByText("已同步到游戏版本 93856。");
+    expect(invoke).toHaveBeenCalledWith("sync_hub_mod_data_version", { edition: "Global", modName: "BoHub" });
+  });
   it("hides unsupported controls and blocks invalid versions", async () => {
     invoke.mockResolvedValue(config(false));
     render(<HubModSettings edition="Global" modName="NullCustom" en={true} disabled={false} />);

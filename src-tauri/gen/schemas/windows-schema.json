@@ -1323,6 +1323,12 @@
           "markdownDescription": "Enables the switch_feature_profile command without any pre-configured scope."
         },
         {
+          "description": "Enables the sync_hub_mod_data_version command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-sync-hub-mod-data-version",
+          "markdownDescription": "Enables the sync_hub_mod_data_version command without any pre-configured scope."
+        },
+        {
           "description": "Enables the take_background_errors command without any pre-configured scope.",
           "type": "string",
           "const": "allow-take-background-errors",
@@ -2365,6 +2371,12 @@
           "type": "string",
           "const": "deny-switch-feature-profile",
           "markdownDescription": "Denies the switch_feature_profile command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the sync_hub_mod_data_version command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-sync-hub-mod-data-version",
+          "markdownDescription": "Denies the sync_hub_mod_data_version command without any pre-configured scope."
         },
         {
           "description": "Denies the take_background_errors command without any pre-configured scope.",

@@ -396,6 +396,7 @@ pub fn run() {
             mod_waypoints::save_mod_waypoints,
             hub_mod_settings::get_hub_mod_settings,
             hub_mod_settings::save_hub_mod_data_version,
+            hub_mod_settings::sync_hub_mod_data_version,
             mod_catalog::add_mod_capsule,
             mod_catalog::update_mod_capsule,
             mod_catalog::delete_mod_capsule,

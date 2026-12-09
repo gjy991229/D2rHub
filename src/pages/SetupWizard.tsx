@@ -1,6 +1,7 @@
+import { DetectedPathButton } from "../components/config/DetectedPathButton";
 import React, { useEffect, useState } from "react";
 import { SteamPathField, type SteamInstallation } from "../components/accounts/SteamPathField";
-import { FolderOpen, Check, HardDrive, Save, Search, ArrowRight, Wrench, AlertTriangle, Globe } from "lucide-react";
+import { FolderOpen, HardDrive, Save, Search, ArrowRight, Wrench, AlertTriangle, Globe } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invokeCommand } from "../platform/tauri";
 import { useGlobalConfig } from "../store/globalConfig";
@@ -100,7 +101,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
         ...p,
         cn_saved_games_path: p.cn_saved_games_path || cnSavedGames || "",
         global_saved_games_path: p.global_saved_games_path || globalSavedGames || "",
-        program_data_agent_path: p.program_data_agent_path || agent || "C:\\ProgramData\\Battle.net\\Agent",
+        program_data_agent_path: p.program_data_agent_path || agent || "",
         app_data_roaming_bnet_path: p.app_data_roaming_bnet_path || roaming || "",
         browser_path: p.browser_path || (browser ? browser[0] : ""),
         browser_type: p.browser_type || (browser ? browser[1] : ""),
@@ -167,8 +168,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
           return;
         }
       }
-      await save({ ...candidate, first_run_complete: true, first_launch: false,
-        program_data_agent_path: config.program_data_agent_path || "C:\\ProgramData\\Battle.net\\Agent" });
+      await save({ ...candidate, first_run_complete: true, first_launch: false });
       onComplete();
     } catch (e) {
       showToast("error", `保存配置失败: ${e}`);
@@ -444,16 +444,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
               onChange={steam_path => setConfig(previous => ({ ...previous, steam_path }))} />
             {steamError && <p role="alert" className="text-xs text-warning">{steamError}</p>}
           </div>}
-          {current.detected && current.key !== "browser_path" && (
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => current.setValue(current.detected || "")}
-              className="text-sm text-success mt-3 flex items-center gap-1.5 hover:underline"
-            >
-              <Check size={11}/> 使用自动检测路径
-            </button>
-          )}
+          {current.key !== "browser_path" && <DetectedPathButton path={current.detected} current={current.value} en={en} disabled={saving} onSelect={current.setValue} />}
 
           {(current.key === "cn_saved_games_path" || current.key === "global_saved_games_path")
             && settingsJsonAvailable[current.key === "cn_saved_games_path" ? "CN" : "Global"] === false && (
