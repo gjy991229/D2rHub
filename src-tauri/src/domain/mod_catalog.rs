@@ -113,11 +113,15 @@ pub(crate) fn normalize_edition(value: &str) -> Result<String, String> {
     match value.trim().to_ascii_uppercase().as_str() {
         "CN" => Ok("CN".to_string()),
         "GLOBAL" => Ok("Global".to_string()),
-        _ => Err("Mod 胶囊版本只能是 CN 或 Global".to_string()),
+        "STEAM" => Ok("Steam".to_string()),
+        _ => Err("请选择国服、国际服或 Steam 安装".to_string()),
     }
 }
 
 pub(crate) fn account_edition(config: &GlobalConfig, account: &AccountMeta) -> Option<String> {
+    if account.auth_mode.as_deref() == Some("steam") {
+        return Some("Steam".into());
+    }
     if let Some(region) = account.region.as_deref() {
         return GameRegion::parse(region)
             .ok()
@@ -262,6 +266,7 @@ pub(crate) fn plan_catalog_argument_replacements_in_schemes(
 pub(crate) struct InstallationIdentities {
     pub(crate) cn: Option<String>,
     pub(crate) global: Option<String>,
+    pub(crate) steam: Option<String>,
 }
 
 impl InstallationIdentities {
@@ -269,6 +274,7 @@ impl InstallationIdentities {
         match edition {
             "CN" => self.cn.as_deref(),
             "Global" => self.global.as_deref(),
+            "Steam" => self.steam.as_deref(),
             _ => None,
         }
     }

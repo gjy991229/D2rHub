@@ -45,26 +45,29 @@ fn validate_name(name: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn edition(value: &str) -> Result<&'static str, String> {
-    match value {
-        "CN" => Ok("CN"),
-        "Global" => Ok("Global"),
-        _ => Err("请选择国服或国际服".into()),
+pub(crate) fn installation_root(
+    config: &crate::domain::config::GlobalConfig,
+    edition: &str,
+) -> Result<PathBuf, String> {
+    let path = match edition {
+        "Steam" => {
+            return crate::infrastructure::steam::game_directory(&config.steam_path)
+                .map_err(|e| e.to_string())
+        }
+        "CN" => &config.cn_game_path,
+        "Global" => &config.global_game_path,
+        _ => return Err("未知游戏安装版本".into()),
+    };
+    if path.trim().is_empty() {
+        return Err(format!("尚未配置 {edition} 游戏目录"));
     }
+    Ok(PathBuf::from(path.trim()))
 }
 pub(crate) fn game_path(state: &SharedState, value: &str) -> Result<PathBuf, String> {
     let config = state.configuration().snapshot().ok_or("尚未配置游戏目录")?;
-    let path = if edition(value)? == "CN" {
-        &config.cn_game_path
-    } else {
-        &config.global_game_path
-    };
-    if path.trim().is_empty() {
-        return Err("请先在运行环境中配置该版本的游戏目录".into());
-    }
-    let root = PathBuf::from(path.trim());
-    if !root.join(".build.info").is_file() || !root.join("Data").is_dir() {
-        return Err("游戏目录缺少原版 Data 或版本信息，请检查运行环境设置".into());
+    let root = installation_root(&config, value)?;
+    if !root.join("D2R.exe").is_file() {
+        return Err("游戏目录缺少 D2R.exe".into());
     }
     root.canonicalize().map_err(|e| e.to_string())
 }

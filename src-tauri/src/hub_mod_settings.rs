@@ -30,8 +30,11 @@ pub(crate) fn synchronize_installed(state: &SharedState) {
     if ensure_closed().is_err() {
         return;
     }
-    for game in [&config.cn_game_path, &config.global_game_path] {
-        let game = Path::new(game);
+    for edition in ["CN", "Global", "Steam"] {
+        let Ok(path) = crate::lightweight_mod::installation_root(&config, edition) else {
+            continue;
+        };
+        let game = path.as_path();
         let Ok(version) = crate::mod_resources::game_version(game) else {
             continue;
         };
@@ -221,15 +224,10 @@ pub(crate) fn inherit_preferences(source: &Path, output: &Path, name: &str) -> R
 
 pub(crate) fn mod_root(state: &SharedState, edition: &str, name: &str) -> Result<PathBuf, String> {
     let config = state.configuration().snapshot().ok_or("尚未配置游戏目录")?;
-    let game = match edition {
-        "CN" => config.cn_game_path,
-        "Global" => config.global_game_path,
-        _ => return Err("未知客户端版本".into()),
-    };
-    if game.trim().is_empty() {
-        return Err("尚未配置游戏目录".into());
-    }
-    safe_root(&Path::new(game.trim()).join("mods"), name)
+    safe_root(
+        &crate::lightweight_mod::installation_root(&config, edition)?.join("mods"),
+        name,
+    )
 }
 pub(crate) fn ensure_closed() -> Result<(), String> {
     if sysinfo::System::new_all()

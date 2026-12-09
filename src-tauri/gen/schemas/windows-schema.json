@@ -795,6 +795,12 @@
           "markdownDescription": "Enables the get_stats_page_preferences command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_steam_game_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-steam-game-directory",
+          "markdownDescription": "Enables the get_steam_game_directory command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_steam_installation command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-steam-installation",
@@ -1843,6 +1849,12 @@
           "type": "string",
           "const": "deny-get-stats-page-preferences",
           "markdownDescription": "Denies the get_stats_page_preferences command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_steam_game_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-steam-game-directory",
+          "markdownDescription": "Denies the get_steam_game_directory command without any pre-configured scope."
         },
         {
           "description": "Denies the get_steam_installation command without any pre-configured scope.",

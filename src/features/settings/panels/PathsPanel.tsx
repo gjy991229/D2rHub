@@ -15,6 +15,7 @@ type InstallationPathField =
   | "global_saved_games_path";
 
 interface PathsPanelProps {
+  steamGame?: string | null;
   config: GlobalConfig;
   clearEdition: (edition: "CN" | "Global") => void;
   settingsAvailable: Record<"CN" | "Global", boolean | null>;
@@ -119,6 +120,7 @@ function InstallationProfileFields({
 }
 
 export function PathsPanel({
+  steamGame,
   clearEdition,
   config,
   settingsAvailable,
@@ -144,7 +146,6 @@ export function PathsPanel({
           pickFolder={pickFolder}
           applyDetectedPath={applyDetectedPath}
         />
-        <SteamPathField value={config.steam_path ?? ""} en={en} onChange={path => updateConfig(next => { next.steam_path = path; })} />
         <InstallationProfileFields
           edition="Global"
           config={config}
@@ -156,6 +157,9 @@ export function PathsPanel({
           pickFolder={pickFolder}
           applyDetectedPath={applyDetectedPath}
         />
+        <div className="border-t border-border-default/50 pt-3">
+        <SteamPathField gameDirectory={steamGame} value={config.steam_path ?? ""} en={en} onChange={path => updateConfig(next => { next.steam_path = path; })} />
+        </div>
       </div>
 
       <details className="spatial-panel p-3 space-y-2">

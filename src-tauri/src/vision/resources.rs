@@ -53,7 +53,7 @@ pub fn package_status(root: &Path, refresh: bool) -> Result<PackageStatus, Strin
     {
         return Ok(current.clone());
     }
-    let m = trusted_manifest()?;
+    let m = installed_manifest(root)?;
     let ready = verified_install(root, &m).is_ok();
     let current = PackageStatus {
         ready,
@@ -72,9 +72,57 @@ pub fn package_status(root: &Path, refresh: bool) -> Result<PackageStatus, Strin
     Ok(current)
 }
 
+// Only the elevated publisher-verification path writes this machine-level receipt.
+const RECEIPTS: &str = r"SOFTWARE\D2RHub\VerifiedVisionManifests";
+
+fn manifest_digest(manifest: &Manifest) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(manifest).map_err(err)?)
+    ))
+}
+
+fn remember_manifest(manifest: &Manifest) -> Result<(), String> {
+    if manifest_digest(manifest)? == manifest_digest(&pinned_manifest()?)? {
+        return Ok(());
+    }
+    let (key, _) = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .create_subkey(RECEIPTS)
+        .map_err(err)?;
+    key.set_value(manifest_digest(manifest)?, &1u32)
+        .map_err(err)
+}
+
+fn installed_manifest(root: &Path) -> Result<Manifest, String> {
+    let mut manifest = trusted_manifest()?;
+    if let Ok(bytes) = fs::read(root.join("manifest.json")) {
+        adopt_verified_cache(&mut manifest, &bytes, |digest| {
+            winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+                .open_subkey(RECEIPTS)
+                .and_then(|key| key.get_value::<u32, _>(digest))
+                .ok()
+                == Some(1)
+        })?;
+    }
+    Ok(manifest)
+}
+
+fn adopt_verified_cache(
+    current: &mut Manifest,
+    bytes: &[u8],
+    verified: impl FnOnce(&str) -> bool,
+) -> Result<(), String> {
+    if let Ok(cached) = serde_json::from_slice::<Manifest>(bytes) {
+        if verified(&manifest_digest(&cached)?) {
+            adopt_newer_compatible_manifest(current, cached);
+        }
+    }
+    Ok(())
+}
+
 async fn verify_downloaded_revision(root: &Path) -> Result<Installed, String> {
-    // The cache file is only a presence marker. Only a publisher response can
-    // authorize different model or runtime bytes after a restart.
+    // Migrate legacy installations that do not yet have a machine-level receipt.
     if !root.join("manifest.json").is_file() {
         return Err("拼房跟随需要视觉资源，请在 Mod 管理中准备资源包".into());
     }
@@ -82,6 +130,7 @@ async fn verify_downloaded_revision(root: &Path) -> Result<Installed, String> {
     let mut manifest = trusted_manifest()?;
     adopt_newer_compatible_manifest(&mut manifest, remote);
     let files = verified_install(root, &manifest)?;
+    remember_manifest(&manifest)?;
     *AUTHENTICATED_MANIFEST.lock() = Some(manifest);
     Ok(files)
 }
@@ -115,7 +164,7 @@ pub(super) async fn status_for_display(
 }
 
 pub(super) fn installed(root: &Path) -> Result<Installed, String> {
-    verified_install(root, &trusted_manifest()?)
+    verified_install(root, &installed_manifest(root)?)
         .or_else(|_| tauri::async_runtime::block_on(verify_downloaded_revision(root)))
 }
 
@@ -464,7 +513,7 @@ async fn ensure_inner(
         .timeout(std::time::Duration::from_secs(180))
         .build()
         .map_err(err)?;
-    let mut manifest = trusted_manifest()?;
+    let mut manifest = installed_manifest(root)?;
     let cache = root.join("manifest.json");
     report(progress, "检查视觉资源版本".into(), None);
     let remote = fetch_publisher_manifest(&client).await;
@@ -537,6 +586,7 @@ async fn ensure_inner(
         }
     }
     let files = verified_install(root, &manifest)?;
+    remember_manifest(&manifest)?;
     crate::downloads::save_json(&cache, &manifest)?;
     *AUTHENTICATED_MANIFEST.lock() = Some(manifest);
     report(progress, "视觉识别资源包已就绪".into(), Some(100));
@@ -562,6 +612,24 @@ mod tests {
         serde_json::from_str(include_str!("../../../resources/vision-resources-v1.json")).unwrap()
     }
 
+    #[test]
+    fn offline_restart_adopts_only_the_previously_verified_revision() {
+        let mut installed = pinned_manifest().unwrap();
+        installed.revision += 1;
+        let receipt = manifest_digest(&installed).unwrap();
+        let mut fresh = pinned_manifest().unwrap();
+        adopt_verified_cache(&mut fresh, &serde_json::to_vec(&installed).unwrap(), |d| {
+            d == receipt
+        })
+        .unwrap();
+        assert_eq!(fresh.revision, installed.revision);
+        installed.revision += 1;
+        adopt_verified_cache(&mut fresh, &serde_json::to_vec(&installed).unwrap(), |d| {
+            d == receipt
+        })
+        .unwrap();
+        assert_ne!(fresh.revision, installed.revision);
+    }
     #[test]
     fn old_manifests_remain_valid_and_owned_mirrors_follow_source_preference() {
         let mut m = pinned();

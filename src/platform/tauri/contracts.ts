@@ -35,6 +35,7 @@ export const TAURI_COMMANDS = [
   "detect_global_saved_games_path",
   "detect_blizzard_paths",
     "get_steam_installation",
+    "get_steam_game_directory",
     "detect_steam_path",
     "save_steam_password",
   "detect_program_data_agent_path",

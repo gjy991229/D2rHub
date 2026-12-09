@@ -1,5 +1,5 @@
 import { invokeCommand } from "../../platform/tauri";
-import { useId, useEffect, useRef } from "react";
+import { useId, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "../ui/Button";
 import { showToast } from "../ui/Toast";
@@ -9,8 +9,23 @@ export interface SteamInstallation {
   game_directory: string | null;
 }
 
-export function SteamPathField({ en, value, onChange, disabled }: {
-  en: boolean; value: string; onChange: (path: string) => void; disabled?: boolean;
+export function useSteamGameDirectory(steamPath: string | undefined) {
+  const [result, setResult] = useState<{ source: string; directory: string | null } | null>(null);
+  useEffect(() => {
+    if (steamPath === undefined) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void invokeCommand<string>("get_steam_game_directory", { steamPath: steamPath.trim() })
+        .then(directory => { if (active) setResult({source: steamPath, directory}); })
+        .catch(() => { if (active) setResult({source: steamPath, directory: null}); });
+    }, 180);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [steamPath]);
+  return result?.source === steamPath ? result?.directory : undefined;
+}
+
+export function SteamPathField({ en, value, onChange, disabled, gameDirectory }: {
+  gameDirectory?: string | null; en: boolean; value: string; onChange: (path: string) => void; disabled?: boolean;
 }) {
   const id = useId();
   const latest = useRef({ value, onChange });
@@ -41,5 +56,10 @@ export function SteamPathField({ en, value, onChange, disabled }: {
         onChange={event => { edited.current = true; onChange(event.target.value); }} />
       <Button size="sm" disabled={disabled} onClick={() => void browse()} aria-label={en ? "Browse for Steam" : "浏览 Steam 路径"}>{en ? "Browse" : "浏览"}</Button>
     </div>
+    {gameDirectory !== undefined && <div className="space-y-1">
+      <label className="text-xs text-text-muted" htmlFor={id+"-game"}>{en ? "Steam game directory" : "Steam 游戏目录"}</label>
+      <input id={id+"-game"} readOnly value={gameDirectory ?? ""} title={gameDirectory ?? ""} className="line-input w-full h-9 px-3 text-xs"
+        placeholder={en ? "D2R was not found in this Steam library" : "此 Steam 库未检测到 D2R"} />
+    </div>}
   </div>;
 }

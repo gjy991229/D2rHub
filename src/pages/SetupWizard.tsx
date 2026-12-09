@@ -1,7 +1,7 @@
 import { BrowserPathField } from "../components/config/BrowserPathField";
 import { DetectedPathButton } from "../components/config/DetectedPathButton";
 import React, { useEffect, useState } from "react";
-import { SteamPathField, type SteamInstallation } from "../components/accounts/SteamPathField";
+import { SteamPathField, useSteamGameDirectory } from "../components/accounts/SteamPathField";
 import { FolderOpen, HardDrive, Save, ArrowRight, Wrench, AlertTriangle, Globe } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invokeCommand } from "../platform/tauri";
@@ -87,36 +87,15 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     })();
   }, []);
 
-  const autoSteamGame = React.useRef("");
-  const [steamError, setSteamError] = useState("");
-  useEffect(() => {
-    let active = true;
-    const steamPath = config.steam_path?.trim() ?? "";
-    const applyGame = (directory: string) => {
-      const previous = autoSteamGame.current;
-      autoSteamGame.current = directory;
-      setConfig(current => !current.global_game_path || current.global_game_path === previous
-        ? { ...current, global_game_path: directory } : current);
-    };
-    setSteamError("");
-    const timer = window.setTimeout(() => {
-      void invokeCommand<SteamInstallation>("get_steam_installation", { steamPath }).then(result => {
-        if (!active) return;
-        applyGame(result?.game_directory || "");
-        if (steamPath && !result?.game_directory) setSteamError(en ? "D2R was not found in this Steam library." : "此 Steam 游戏库中未找到暗黑 II 重制版。");
-      }).catch(reason => { if (active) { applyGame(""); if (steamPath) setSteamError(String(reason)); } });
-    }, 200);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [config.steam_path, en]);
-
+  const steamGame = useSteamGameDirectory(config.steam_path ?? "");
   const allStepsFilled = () => {
-    return Boolean(config.cn_game_path.trim() || config.global_game_path.trim());
+    return Boolean(config.cn_game_path.trim() || config.global_game_path.trim() || steamGame);
   };
 
   const getMissingSteps = () => {
     const missing: string[] = [];
-    if (!config.cn_game_path.trim() && !config.global_game_path.trim()) {
-      missing.push("至少配置一组国服或国际服的游戏安装目录");
+    if (!config.cn_game_path.trim() && !config.global_game_path.trim() && !steamGame) {
+      missing.push("请配置国服、国际服或 Steam 的游戏安装目录");
     }
     return missing;
   };
@@ -129,6 +108,9 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     setSaving(true);
     try {
       const candidate = { ...config };
+      if (!candidate.steam_path?.trim() && steamGame) {
+        candidate.steam_path = await invokeCommand<string | null>("detect_steam_path") ?? "";
+      }
       for (const field of installationPathFields) {
         try {
           await validatePathSelection(field, candidate[field]);
@@ -383,9 +365,8 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
           )}
 
           {current.key === "global_game_path" && <div className="mt-3">
-            <SteamPathField en={en} value={config.steam_path ?? ""} disabled={saving}
+            <SteamPathField gameDirectory={steamGame} en={en} value={config.steam_path ?? ""} disabled={saving}
               onChange={steam_path => setConfig(previous => ({ ...previous, steam_path }))} />
-            {steamError && <p role="alert" className="text-xs text-warning">{steamError}</p>}
           </div>}
 
 

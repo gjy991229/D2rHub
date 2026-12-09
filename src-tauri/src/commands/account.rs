@@ -1071,16 +1071,7 @@ pub fn create_account(
     } else {
         None
     };
-    let steam_directory = (context.auth_mode == AuthMode::Steam
-        && cfg.global_game_path.trim().is_empty())
-    .then(|| {
-        context
-            .installation
-            .game_directory
-            .to_string_lossy()
-            .into_owned()
-    });
-    let cfg = if detected_saved.is_some() || steam_directory.is_some() {
+    let cfg = if detected_saved.is_some() {
         super::global_config::mutate_loaded_global_config(state.inner(), &app, |current| {
             let mut changed = false;
             if let Some(path) = detected_saved {
@@ -1091,12 +1082,6 @@ pub fn create_account(
                 };
                 if saved.trim().is_empty() {
                     *saved = path;
-                    changed = true;
-                }
-            }
-            if let Some(path) = steam_directory {
-                if current.global_game_path.trim().is_empty() {
-                    current.global_game_path = path;
                     changed = true;
                 }
             }
@@ -1210,15 +1195,29 @@ pub fn save_steam_password(
     }
     let mut updated = account.clone();
     updated.steam_login = Some(new_login.to_owned());
-    AccountManager::save_meta(&cfg.accounts_dir, &updated)?;
-    if let Err(error) = crate::infrastructure::steam_password::save(
+    crate::infrastructure::steam_password::save(
         &cfg.accounts_dir,
         &account_id,
         new_login,
         &password,
-    ) {
-        AccountManager::save_meta(&cfg.accounts_dir, &account)?;
+    )?;
+    if let Err(error) = AccountManager::save_meta(&cfg.accounts_dir, &updated) {
+        crate::infrastructure::steam_password::remove_login(
+            &cfg.accounts_dir,
+            &account_id,
+            new_login,
+        )?;
         return Err(error);
+    }
+    if let Err(error) = crate::infrastructure::steam_password::remove_previous(
+        &cfg.accounts_dir,
+        &account_id,
+        login,
+    ) {
+        crate::logger::report_background_error(
+            "Steam",
+            &format!("新登录名已保存，清理旧凭据失败：{error}"),
+        );
     }
     Ok(())
 }

@@ -138,7 +138,7 @@ export interface GlobalConfig {
   hostile_auto_restart_all_windows?: boolean;
   rune_audio_target_account: string;
   /** null/absent retains account monitoring and its saved target. */
-  rune_audio_external_target?: { edition: "CN" | "Global"; mod_name: string } | null;
+  rune_audio_external_target?: { edition: "CN" | "Global" | "Steam"; mod_name: string } | null;
   rune_audio_detection_threshold?: number;
   rune_audio_tracked_categories: string[];
   rune_audio_min_rune_number?: number;

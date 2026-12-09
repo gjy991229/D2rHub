@@ -4,7 +4,7 @@ export type ExternalAudioTarget = NonNullable<GlobalConfig["rune_audio_external_
 export type GameEdition = ExternalAudioTarget["edition"];
 
 export function defaultExternalAudioTarget(config: GlobalConfig): ExternalAudioTarget {
-  return { edition: config.cn_game_path?.trim() ? "CN" : "Global", mod_name: "" };
+  return { edition: config.cn_game_path?.trim() ? "CN" : !config.global_game_path?.trim() && config.steam_path?.trim() ? "Steam" : "Global", mod_name: "" };
 }
 
 export function installationTargetId(edition: GameEdition): string {
@@ -14,7 +14,7 @@ export function installationTargetId(edition: GameEdition): string {
 export function recognitionSourceId(config: GlobalConfig): string {
   const target = config.rune_audio_external_target;
   if (!target) return config.rune_audio_target_account;
-  const path = target.edition === "CN" ? config.cn_game_path : config.global_game_path;
+  const path = target.edition === "Steam" ? (config.steam_path ?? "") : target.edition === "CN" ? config.cn_game_path : config.global_game_path;
   return `external:${target.edition}:${path.trim().replaceAll("/", "\\").replace(/^\\\\\?\\/, "").replace(/\\+$/, "").toLowerCase()}`;
 }
 

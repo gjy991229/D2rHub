@@ -83,7 +83,7 @@ export function SteamAccountDialog({ existing, en, header, alias, region, langua
     <div className="account-init space-y-3" data-i18n-skip="true">
       {header}
       <p>{en ? "The password is saved in Windows Credential Manager and passed to Steam at launch. Complete Steam Guard in Steam if prompted." : "密码保存在 Windows 凭据管理器，启动时通过命令行传给 Steam。如需 Steam Guard 验证，请在 Steam 窗口完成。"}</p>
-      {!existing && <SteamPathField en={en} value={steamPath} disabled={saving} onChange={path => {
+      {!existing && <SteamPathField gameDirectory={installation?.game_directory} en={en} value={steamPath} disabled={saving} onChange={path => {
         if (path === steamPath) return;
         setInstallation(null);
         setLogin("");

@@ -40,6 +40,14 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Mod workflow", () => {
+  it("selects the Steam installation independently of an international account in the same region", async () => {
+    const steam = { ...globalAccount, id: "steam", auth_mode: "steam", region: "KR" };
+    const other = { ...globalAccount, region: "KR" };
+    const { result } = mount([other, steam]);
+    act(() => result.current.actions.requestProcessing({ origin: "library", edition: "Steam" }));
+    await waitFor(() => expect(result.current.draft?.accountId).toBe("steam"));
+    expect(result.current.draft?.edition).toBe("Steam");
+  });
   it.each([true, false])("copies the displayed source scene-audio setting without editing the checkbox: %s", async enabled => {
     vi.mocked(invokeCommand).mockImplementation(async (command, args) => {
       if (command === "get_audio_mod_setup_state") return { ...modState, account_id: (args as { accountId: string }).accountId,

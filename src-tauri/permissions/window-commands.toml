@@ -24,6 +24,7 @@ commands.allow = [
   "restore_window_placement", "save_window_placement", "set_auxiliary_window_visible",
   "recover_auxiliary_windows", "save_theme", "detect_saved_games_path", "detect_global_saved_games_path",
     "get_steam_installation",
+    "get_steam_game_directory",
     "detect_steam_path",
     "detect_blizzard_paths",
     "save_steam_password",

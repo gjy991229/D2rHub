@@ -99,7 +99,7 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
         <div className="mod-processing-section-heading">
           <div>
             <h3>{draft.installationOnly ? (isEnglish ? "Game installation" : "游戏安装目录") : (isEnglish ? "Target account" : "加工目标")}</h3>
-            <span className="micro-meta">{draft.edition === "CN" ? (isEnglish ? "China edition" : "国服") : (isEnglish ? "Global edition" : "国际服")}</span>
+            <span className="micro-meta">{draft.edition === "Steam" ? "Steam" : draft.edition === "CN" ? (isEnglish ? "China edition" : "国服") : (isEnglish ? "Global edition" : "国际服")}</span>
             <p>{draft.installationOnly ? (isEnglish ? "Copy the generated launch arguments to your game launcher." : "无需账号，完成后将生成的启动参数配置到游戏启动器。") : isEnglish ? "The selected account receives the generated launch arguments." : "加工完成后会自动写入这个账号的启动参数。"}</p>
           </div>
         </div>

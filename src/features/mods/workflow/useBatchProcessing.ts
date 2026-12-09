@@ -27,6 +27,7 @@ export function useBatchProcessing(accounts: AccountMeta[], catalog: ModCapsuleC
   const latest = useRef({ accounts, catalog }); latest.current = { accounts, catalog };
   const eligible = (value: AccountMeta, target: ModEdition) => {
     if (!value.initialized) return false;
+    if (value.auth_mode === "steam") return target === "Steam";
     const region = normalizeAccountRegion(value.region);
     const savedEdition = latest.current.catalog.pool?.accounts.find(entry => entry.account_id === value.id)?.edition;
     return (region ? (region === "CN" ? "CN" : "Global") : savedEdition) === target;

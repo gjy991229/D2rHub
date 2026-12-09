@@ -9,13 +9,18 @@ fn target(directory: &str, id: &str) -> HSTRING {
     HSTRING::from(format!("D2RHub/Steam/{location:x}/{id}"))
 }
 
+fn login_target(directory: &str, id: &str, login: &str) -> HSTRING {
+    let digest = Sha256::digest(login.to_ascii_lowercase().as_bytes());
+    HSTRING::from(format!("{}/{digest:x}", target(directory, id)))
+}
+
 pub(crate) fn save(directory: &str, id: &str, login: &str, password: &str) -> Result<(), AppError> {
     if password.is_empty() || password.contains('\0') || password.len() > 2560 {
         return Err(AppError::ConfigWriteError(
             "Steam 密码为空或格式无效".into(),
         ));
     }
-    let key = target(directory, id);
+    let key = login_target(directory, id, login);
     let user = HSTRING::from(login);
     let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
@@ -41,9 +46,15 @@ pub(crate) fn read_optional(
     id: &str,
     login: &str,
 ) -> Result<Option<String>, AppError> {
+    if let Some(password) = read_key(&login_target(directory, id, login), login)? {
+        return Ok(Some(password));
+    }
+    read_key(&target(directory, id), login)
+}
+
+fn read_key(key: &HSTRING, login: &str) -> Result<Option<String>, AppError> {
     let mut ptr = std::ptr::null_mut();
-    if let Err(error) = unsafe { CredReadW(&target(directory, id), CRED_TYPE_GENERIC, 0, &mut ptr) }
-    {
+    if let Err(error) = unsafe { CredReadW(key, CRED_TYPE_GENERIC, 0, &mut ptr) } {
         if error.code() == ERROR_NOT_FOUND.to_hresult() {
             return Ok(None);
         }
@@ -58,7 +69,11 @@ pub(crate) fn read_optional(
                 .UserName
                 .to_string()
                 .is_ok_and(|user| user.eq_ignore_ascii_case(login));
-        let result = if matching && !cred.CredentialBlob.is_null() && cred.CredentialBlobSize > 0 {
+        if !matching {
+            CredFree(ptr.cast());
+            return Ok(None);
+        }
+        let result = if !cred.CredentialBlob.is_null() && cred.CredentialBlobSize > 0 {
             String::from_utf8(
                 std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
                     .to_vec(),
@@ -76,7 +91,41 @@ pub(crate) fn read_optional(
 }
 
 pub(crate) fn remove(directory: &str, id: &str) -> Result<(), AppError> {
-    match unsafe { CredDeleteW(&target(directory, id), CRED_TYPE_GENERIC, 0) } {
+    let base = target(directory, id);
+    let filter = HSTRING::from(format!("{base}/*"));
+    let mut ptr = std::ptr::null_mut();
+    let mut count = 0;
+    let entries = unsafe { CredEnumerateW(&filter, CRED_ENUMERATE_FLAGS(0), &mut count, &mut ptr) };
+    if let Err(error) = entries {
+        if error.code() != ERROR_NOT_FOUND.to_hresult() {
+            return Err(AppError::ConfigWriteError(error.to_string()));
+        }
+    } else {
+        let keys: Vec<_> = unsafe { std::slice::from_raw_parts(ptr, count as usize) }
+            .iter()
+            .map(|c| unsafe { (**c).TargetName.to_hstring() })
+            .collect();
+        unsafe {
+            CredFree(ptr.cast());
+        }
+        for key in keys {
+            delete_key(&key.map_err(|e| AppError::ConfigWriteError(e.to_string()))?)?;
+        }
+    }
+    delete_key(&base)
+}
+
+pub(crate) fn remove_login(directory: &str, id: &str, login: &str) -> Result<(), AppError> {
+    delete_key(&login_target(directory, id, login))
+}
+
+pub(crate) fn remove_previous(directory: &str, id: &str, login: &str) -> Result<(), AppError> {
+    remove_login(directory, id, login)?;
+    delete_key(&target(directory, id))
+}
+
+fn delete_key(key: &HSTRING) -> Result<(), AppError> {
+    match unsafe { CredDeleteW(key, CRED_TYPE_GENERIC, 0) } {
         Ok(()) => Ok(()),
         Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(()),
         Err(e) => Err(AppError::ConfigWriteError(format!(
@@ -89,6 +138,18 @@ pub(crate) fn remove(directory: &str, id: &str) -> Result<(), AppError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn staging_a_new_login_does_not_change_the_old_password() {
+        let id = uuid::Uuid::new_v4().to_string();
+        save("switch-test", &id, "old", "before").unwrap();
+        save("switch-test", &id, "new", "after").unwrap();
+        assert_eq!(read("switch-test", &id, "old").unwrap(), "before");
+        assert_eq!(read("switch-test", &id, "new").unwrap(), "after");
+        remove_previous("switch-test", &id, "old").unwrap();
+        assert!(read("switch-test", &id, "old").is_err());
+        remove("switch-test", &id).unwrap();
+        assert!(read("switch-test", &id, "new").is_err());
+    }
     #[test]
     fn test_credential_is_bound_to_login_and_removed_after_use() {
         let id = uuid::Uuid::new_v4().to_string();

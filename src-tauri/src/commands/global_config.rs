@@ -299,15 +299,18 @@ fn validate_installation_paths(config: &GlobalConfig) -> Result<(), AppError> {
     // Battle.net、另一客户端版本及重复安装档案都在真正使用对应账号时精确校验，
     // 不能因为一项备用配置失效而阻断已经可用的最小启动路径。
     let game_paths = [&config.cn_game_path, &config.global_game_path];
-    if game_paths.iter().any(|game_path| {
-        let directory = Path::new(game_path.trim());
-        directory.is_dir() && directory.join("D2R.exe").is_file()
-    }) {
+    if (!config.steam_path.trim().is_empty()
+        && crate::infrastructure::steam::game_directory(&config.steam_path).is_ok())
+        || game_paths.iter().any(|game_path| {
+            let directory = Path::new(game_path.trim());
+            directory.is_dir() && directory.join("D2R.exe").is_file()
+        })
+    {
         return Ok(());
     }
 
     Err(AppError::ConfigWriteError(
-        "请至少配置一组有效的国服或国际服游戏安装目录（目录中必须存在 D2R.exe）".to_string(),
+        "请至少配置一个包含 D2R.exe 的国服、国际服或 Steam 安装".to_string(),
     ))
 }
 
@@ -328,7 +331,8 @@ fn should_validate_installation_paths(
         return true;
     }
 
-    previous.cn_battle_net_path != next.cn_battle_net_path
+    previous.steam_path != next.steam_path
+        || previous.cn_battle_net_path != next.cn_battle_net_path
         || previous.cn_game_path != next.cn_game_path
         || previous.cn_saved_games_path != next.cn_saved_games_path
         || previous.global_game_path != next.global_game_path

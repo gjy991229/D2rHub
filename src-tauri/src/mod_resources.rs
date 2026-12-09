@@ -148,9 +148,9 @@ fn mod_statuses(mods: &Path, c: &Catalog, verify_integrity: bool) -> Vec<ModReso
 pub(crate) fn recover_updates(_app: &tauri::AppHandle, state: &SharedState) -> Result<(), String> {
     let _mutation = state.mod_mutations().try_acquire()?;
     if let Some(c) = state.configuration().snapshot() {
-        for path in [&c.cn_game_path, &c.global_game_path] {
-            if !path.trim().is_empty() {
-                crate::resource_install::recover(&Path::new(path).join("mods"))?;
+        for edition in ["CN", "Global", "Steam"] {
+            if let Ok(path) = crate::lightweight_mod::installation_root(&c, edition) {
+                crate::resource_install::recover(&path.join("mods"))?;
             }
         }
     }
@@ -269,8 +269,74 @@ fn game_root(state: &SharedState, edition: &str) -> Result<PathBuf, String> {
     crate::lightweight_mod::game_path(state, edition)
 }
 pub(crate) fn game_version(root: &Path) -> Result<String, String> {
+    if root.join("data/.build.config").is_file()
+        || !root.join(".build.info").try_exists().map_err(err)?
+    {
+        return executable_game_version(&root.join("D2R.exe"));
+    }
     let text = fs::read_to_string(root.join(".build.info")).map_err(err)?;
     parse_game_version(&text)
+}
+fn executable_game_version(path: &Path) -> Result<String, String> {
+    use windows::{
+        core::{HSTRING, PCWSTR},
+        Win32::Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+        },
+    };
+    let file = HSTRING::from(path.as_os_str());
+    let size = unsafe { GetFileVersionInfoSizeW(&file, None) };
+    if size == 0 || size > 1024 * 1024 {
+        return Err("D2R.exe 缺少可读取的游戏版本".into());
+    }
+    let mut bytes = vec![0u8; size as usize];
+    unsafe { GetFileVersionInfoW(&file, 0, size, bytes.as_mut_ptr().cast()) }.map_err(err)?;
+    let query = |key: &str, wide: bool| -> Option<&[u8]> {
+        let mut pointer = std::ptr::null_mut();
+        let mut len = 0;
+        if !unsafe {
+            VerQueryValueW(
+                bytes.as_ptr().cast(),
+                PCWSTR(HSTRING::from(key).as_ptr()),
+                &mut pointer,
+                &mut len,
+            )
+        }
+        .as_bool()
+        {
+            return None;
+        }
+        let start = (pointer as usize).checked_sub(bytes.as_ptr() as usize)?;
+        let n = len as usize * if wide { 2 } else { 1 };
+        bytes.get(start..start.checked_add(n)?)
+    };
+    for lang in query(r"\VarFileInfo\Translation", false)
+        .unwrap_or_default()
+        .chunks_exact(4)
+    {
+        let locale = u16::from_le_bytes([lang[0], lang[1]]);
+        let cp = u16::from_le_bytes([lang[2], lang[3]]);
+        if let Some(s) = query(
+            &format!(r"\StringFileInfo\{locale:04x}{cp:04x}\FileVersion"),
+            true,
+        ) {
+            let utf16 = s
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .take_while(|n| *n != 0)
+                .collect::<Vec<_>>();
+            let text = String::from_utf16_lossy(&utf16);
+            let parts: Vec<_> = text.trim().split('.').collect();
+            // D2R uses major.minor.build; the PE's numeric build word truncates values >65535.
+            if (parts.len() == 3 || parts.len() == 4 && parts[3] == "0")
+                && parts.iter().all(|p| p.parse::<u32>().is_ok())
+                && parts[2].parse::<u32>().unwrap_or(0) > 0
+            {
+                return Ok(parts[2].to_owned());
+            }
+        }
+    }
+    Err("D2R.exe 的 FileVersion 中没有有效的游戏构建号".into())
 }
 fn parse_game_version(text: &str) -> Result<String, String> {
     let mut lines = text.lines();
@@ -397,12 +463,11 @@ fn publish_catalog(
     validate_catalog(&candidate)?;
     if let Ok(bytes) = fs::read(path) {
         if let Ok(saved) = serde_json::from_slice::<Catalog>(&bytes) {
-            if validate_catalog(&saved).is_ok() {
-                if saved.revision > candidate.revision
-                    || (!persist && saved.revision == candidate.revision)
-                {
-                    candidate = saved;
-                }
+            if validate_catalog(&saved).is_ok()
+                && (saved.revision > candidate.revision
+                    || (!persist && saved.revision == candidate.revision))
+            {
+                candidate = saved;
             }
         }
     }
@@ -669,9 +734,11 @@ pub async fn check_mod_resource_updates(
     if !cn.checked_online {
         return Err("资源更新检查暂不可用，请稍后重试".into());
     }
+    let steam =
+        read_mod_resources(app.clone(), state.clone(), "Steam".into(), false, false).await?;
     let global = read_mod_resources(app, state, "Global".into(), false, false).await?;
     let mut notices = Vec::new();
-    for (edition, status) in [("国服", cn), ("国际服", global)] {
+    for (edition, status) in [("国服", cn), ("国际服", global), ("Steam", steam)] {
         for m in status.mods {
             if m.update_available {
                 notices.push(format!("{edition} {}", m.id));

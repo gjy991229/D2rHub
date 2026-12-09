@@ -125,6 +125,11 @@ fn account_id(accounts: &Accounts, login: &str) -> Result<u32, AppError> {
         })
 }
 
+#[tauri::command(async)]
+pub(crate) fn get_steam_game_directory(steam_path: String) -> Result<PathBuf, AppError> {
+    game_directory(&steam_path)
+}
+
 #[derive(Serialize)]
 pub(crate) struct SteamInstallation {
     game_directory: Option<PathBuf>,
@@ -403,6 +408,33 @@ mod tests {
         assert!(installation(root.join("missing").to_str().unwrap()).is_err());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn resolves_game_in_a_second_library_without_a_battle_net_directory() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let steam = root.join("Steam");
+        let library = root.join("CustomLibrary");
+        let game = library.join("steamapps/common/D2R Steam");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(steam.join("steamapps")).unwrap();
+        fs::write(game.join("D2R.exe"), []).unwrap();
+        fs::write(steam.join("steam.exe"), []).unwrap();
+        fs::write(
+            steam.join("steamapps/libraryfolders.vdf"),
+            format!(
+                r#""libraryfolders" {{ "0" {{ "path" "{}" }} }}"#,
+                library.display().to_string().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        fs::write(
+            library.join("steamapps/appmanifest_2536520.acf"),
+            r#""AppState" { "appid" "2536520" "installdir" "D2R Steam" }"#,
+        )
+        .unwrap();
+        assert_eq!(game_directory(steam.to_str().unwrap()).unwrap(), game);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn selects_b_by_login_name_and_preserves_the_other_saved_fields() {
         let fixture = r#""users" {

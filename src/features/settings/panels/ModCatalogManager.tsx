@@ -17,13 +17,13 @@ interface ModCatalogManagerProps {
   accounts: AccountMeta[];
   autoOpenAdd?: boolean;
   initialEdition?: string;
-  edition?: "CN" | "Global";
-  onEditionChange?: (edition: "CN" | "Global") => void;
+  edition?: "CN" | "Global" | "Steam";
+  onEditionChange?: (edition: "CN" | "Global" | "Steam") => void;
   language?: string | null;
   minimalMode?: boolean;
   onProcess: (capsule: ModCapsule) => Promise<void> | void;
-  onBatch?: (edition: "CN" | "Global") => void;
-  onCreate?: (edition: "CN" | "Global") => Promise<void> | void;
+  onBatch?: (edition: "CN" | "Global" | "Steam") => void;
+  onCreate?: (edition: "CN" | "Global" | "Steam") => Promise<void> | void;
 }
 
 const COPY = {
@@ -41,7 +41,7 @@ const COPY = {
     deleteCustomTitle: "删除自定义参数？",
     deleteCustomDescription: "只会删除这条自定义参数，不会删除或修改任何 Mod 文件。",
     deleteCustomAction: "删除参数", deleteCustomSuccess: "自定义参数已删除",
-    empty: (value: string) => `没有扫描到 ${value === "CN" ? "国服" : "国际服"} Mod`,
+    empty: (value: string) => `没有扫描到 ${value === "Steam" ? "Steam" : value === "CN" ? "国服" : "国际服"} Mod`,
   },
   "en-US": {
     title: "Mod Management", description: "Manage what your game loads. Choose a Mod on an account card, then restart the game.",
@@ -57,18 +57,18 @@ const COPY = {
     deleteCustomTitle: "Delete custom arguments?",
     deleteCustomDescription: "Only these custom arguments will be deleted. No Mod files will be deleted or changed.",
     deleteCustomAction: "Delete arguments", deleteCustomSuccess: "Custom arguments deleted",
-    empty: (value: string) => `No ${value === "CN" ? "China" : "Global"} Mods found`,
+    empty: (value: string) => `No ${value === "Steam" ? "Steam" : value === "CN" ? "China" : "Global"} Mods found`,
   },
 } as const;
 
 export function ModCatalogManager({ catalog, accounts, autoOpenAdd, initialEdition, edition: controlledEdition, onEditionChange, language, minimalMode = false, onProcess, onCreate, onBatch }: ModCatalogManagerProps) {
   const isEnglish = language === "en-US";
   const copy = COPY[isEnglish ? "en-US" : "zh-CN"];
-  const [localEdition, setLocalEdition] = useState<"CN" | "Global">(
-    (initialEdition ?? catalog.pool?.capsules[0]?.edition) === "Global" ? "Global" : "CN",
+  const [localEdition, setLocalEdition] = useState<"CN" | "Global" | "Steam">(
+    (initialEdition ?? catalog.pool?.capsules[0]?.edition) === "Steam" ? "Steam" : (initialEdition ?? catalog.pool?.capsules[0]?.edition) === "Global" ? "Global" : "CN",
   );
   const edition = controlledEdition ?? localEdition;
-  const setEdition = (next: "CN" | "Global") => { setLocalEdition(next); onEditionChange?.(next); };
+  const setEdition = (next: "CN" | "Global" | "Steam") => { setLocalEdition(next); onEditionChange?.(next); };
   const [view, setView] = useState<"cards" | "list">(() => {
     try { return localStorage.getItem("hub-installed-mod-view") === "list" ? "list" : "cards"; }
     catch { return "cards"; }
@@ -93,7 +93,7 @@ export function ModCatalogManager({ catalog, accounts, autoOpenAdd, initialEditi
   useEffect(() => {
     if (autoOpenAdd) {
       setAddOpen(true);
-      if (initialEdition === "CN" || initialEdition === "Global") setEdition(initialEdition);
+      if (initialEdition === "CN" || initialEdition === "Global" || initialEdition === "Steam") setEdition(initialEdition);
     }
   }, [autoOpenAdd, initialEdition]);
 
@@ -157,9 +157,9 @@ export function ModCatalogManager({ catalog, accounts, autoOpenAdd, initialEditi
           <button type="button" aria-pressed={generateOpen} onClick={() => setGenerateOpen(true)}>{isEnglish ? "Downloads & updates" : "下载与更新"}</button>
         </div>
         <div className="mod-catalog-editions" role="tablist" aria-label={copy.editions}>
-          {(["CN", "Global"] as const).map((value) => (
+          {(["CN", "Global", "Steam"] as const).map((value) => (
             <button key={value} type="button" role="tab" aria-selected={edition === value} disabled={downloadBusy} onClick={() => { setEdition(value); setAddOpen(false); setAddDraft(""); }}>
-              {value === "CN" ? copy.cn : copy.global}
+              {value === "Steam" ? "Steam" : value === "CN" ? copy.cn : copy.global}
             </button>
           ))}
         </div>

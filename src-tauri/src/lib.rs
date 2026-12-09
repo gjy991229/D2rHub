@@ -299,6 +299,7 @@ pub fn run() {
             commands::global_config::detection::detect_global_saved_games_path,
             commands::global_config::detection::detect_blizzard_paths,
             infrastructure::steam::get_steam_installation,
+            infrastructure::steam::get_steam_game_directory,
             infrastructure::steam::detect_steam_path,
             commands::account::save_steam_password,
             commands::global_config::check_saved_games_settings,

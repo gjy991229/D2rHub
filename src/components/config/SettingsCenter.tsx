@@ -1,3 +1,4 @@
+import { useSteamGameDirectory } from "../accounts/SteamPathField";
 import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { invokeCommand } from "../../platform/tauri";
@@ -123,6 +124,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
     handleClearShortcut,
   } = useShortcutBindingController({ open, activeTab, config, updateConfig });
 
+  const steamGame = useSteamGameDirectory(open ? config?.steam_path ?? "" : undefined);
   const pathsOpen = open && activeTab === "paths";
   const cnSettings = useSettingsFileStatus(pathsOpen ? config?.cn_saved_games_path : undefined);
   const globalSettings = useSettingsFileStatus(pathsOpen ? config?.global_saved_games_path : undefined);
@@ -194,7 +196,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
         const requested = initialTab?.startsWith("mod-processing") ? "mod-processing" : initialTab as SettingsTabId;
         if (initialTab?.startsWith("mod-processing")) {
           const edition = initialTab.split(":")[2];
-          modWorkflow.actions.openLibrary(edition === "CN" || edition === "Global" ? edition : undefined, initialTab.startsWith("mod-processing:add"));
+          modWorkflow.actions.openLibrary(edition === "CN" || edition === "Global" || edition === "Steam" ? edition : undefined, initialTab.startsWith("mod-processing:add"));
         }
         setActiveTab(minimalMode && !isSettingsTabAvailableInMinimal(requested)
           ? "accounts"
@@ -266,7 +268,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
   // Global Config Save
   const persistGlobalDraft = async (draft: GlobalConfig, quiet = false) => {
     if (installationPathEditsAreInvalid(useGlobalConfig.getState().config, draft)) {
-      showToast("error", "请至少配置一组国服或国际服的游戏安装目录；存档目录仅影响画质覆盖");
+      showToast("error", "请先配置国服、国际服或 Steam 游戏安装目录");
       return null;
     }
     try {
@@ -361,7 +363,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
   const modWorkflow = useModWorkflow({
     open, active: activeTab === "mod-processing", accounts, catalog: modCapsules,
     language: config?.app_language, optionalFeaturesAvailable: !minimalMode,
-    installationPaths: { CN: config?.cn_game_path ?? "", Global: config?.global_game_path ?? "" },
+    installationPaths: { Steam: steamGame ?? "", CN: config?.cn_game_path ?? "", Global: config?.global_game_path ?? "" },
     onNavigate: origin => setActiveTab(origin === "recognition" ? "automation" : origin === "room-automation" ? "room-automation" : "mod-processing"),
     onApplied: async result => { if (!result.installationEdition) await loadAccounts(); await audio.completeModProcessing(result); },
   });
@@ -525,6 +527,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
             {activeTab === "paths" && config && (
               <PathsPanel
                 config={config}
+                steamGame={steamGame}
                 clearEdition={edition => updateFields(edition === "CN"
                   ? { cn_game_path: "", cn_battle_net_path: "", cn_saved_games_path: "" }
                   : { global_game_path: "", global_saved_games_path: "" })}
