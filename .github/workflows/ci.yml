@@ -62,7 +62,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: gjy991229/d2r-audio-mod
-          ref: f34b492dfb01c7a93e9af146f08231c05a9068e9
+          ref: 3dab28ffad54beea0ae4df2ae1a6de3adc42c3e2
           path: .processor-source
 
       - name: Build bundled processor

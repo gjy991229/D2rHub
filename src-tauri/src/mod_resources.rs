@@ -312,7 +312,8 @@ fn executable_game_version(path: &Path) -> Result<String, String> {
     };
     for lang in query(r"\VarFileInfo\Translation", false)
         .unwrap_or_default()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
     {
         let locale = u16::from_le_bytes([lang[0], lang[1]]);
         let cp = u16::from_le_bytes([lang[2], lang[3]]);
@@ -321,7 +322,8 @@ fn executable_game_version(path: &Path) -> Result<String, String> {
             true,
         ) {
             let utf16 = s
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
                 .map(|b| u16::from_le_bytes([b[0], b[1]]))
                 .take_while(|n| *n != 0)
                 .collect::<Vec<_>>();
