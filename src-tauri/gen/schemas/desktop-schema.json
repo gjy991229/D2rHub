@@ -441,12 +441,6 @@
           "markdownDescription": "Enables the cancel_launch command without any pre-configured scope."
         },
         {
-          "description": "Enables the cancel_saved_games_scan command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-cancel-saved-games-scan",
-          "markdownDescription": "Enables the cancel_saved_games_scan command without any pre-configured scope."
-        },
-        {
           "description": "Enables the cancel_task command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-task",
@@ -553,6 +547,12 @@
           "type": "string",
           "const": "allow-detect-app-data-roaming-bnet-path",
           "markdownDescription": "Enables the detect_app_data_roaming_bnet_path command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the detect_blizzard_paths command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-detect-blizzard-paths",
+          "markdownDescription": "Enables the detect_blizzard_paths command without any pre-configured scope."
         },
         {
           "description": "Enables the detect_browser_path command without any pre-configured scope.",
@@ -1053,12 +1053,6 @@
           "markdownDescription": "Enables the prepare_audio_mod command without any pre-configured scope."
         },
         {
-          "description": "Enables the prepare_saved_games_folder command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-prepare-saved-games-folder",
-          "markdownDescription": "Enables the prepare_saved_games_folder command without any pre-configured scope."
-        },
-        {
           "description": "Enables the recover_auxiliary_windows command without any pre-configured scope.",
           "type": "string",
           "const": "allow-recover-auxiliary-windows",
@@ -1237,12 +1231,6 @@
           "type": "string",
           "const": "allow-scan-mod-capsule-pool",
           "markdownDescription": "Enables the scan_mod_capsule_pool command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the scan_saved_games command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-scan-saved-games",
-          "markdownDescription": "Enables the scan_saved_games command without any pre-configured scope."
         },
         {
           "description": "Enables the select_external_audio_instance command without any pre-configured scope.",
@@ -1497,12 +1485,6 @@
           "markdownDescription": "Denies the cancel_launch command without any pre-configured scope."
         },
         {
-          "description": "Denies the cancel_saved_games_scan command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-cancel-saved-games-scan",
-          "markdownDescription": "Denies the cancel_saved_games_scan command without any pre-configured scope."
-        },
-        {
           "description": "Denies the cancel_task command without any pre-configured scope.",
           "type": "string",
           "const": "deny-cancel-task",
@@ -1609,6 +1591,12 @@
           "type": "string",
           "const": "deny-detect-app-data-roaming-bnet-path",
           "markdownDescription": "Denies the detect_app_data_roaming_bnet_path command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the detect_blizzard_paths command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-detect-blizzard-paths",
+          "markdownDescription": "Denies the detect_blizzard_paths command without any pre-configured scope."
         },
         {
           "description": "Denies the detect_browser_path command without any pre-configured scope.",
@@ -2109,12 +2097,6 @@
           "markdownDescription": "Denies the prepare_audio_mod command without any pre-configured scope."
         },
         {
-          "description": "Denies the prepare_saved_games_folder command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-prepare-saved-games-folder",
-          "markdownDescription": "Denies the prepare_saved_games_folder command without any pre-configured scope."
-        },
-        {
           "description": "Denies the recover_auxiliary_windows command without any pre-configured scope.",
           "type": "string",
           "const": "deny-recover-auxiliary-windows",
@@ -2293,12 +2275,6 @@
           "type": "string",
           "const": "deny-scan-mod-capsule-pool",
           "markdownDescription": "Denies the scan_mod_capsule_pool command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the scan_saved_games command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-scan-saved-games",
-          "markdownDescription": "Denies the scan_saved_games command without any pre-configured scope."
         },
         {
           "description": "Denies the select_external_audio_instance command without any pre-configured scope.",

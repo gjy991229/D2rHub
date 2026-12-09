@@ -21,6 +21,15 @@ type Accounts = BTreeMap<String, BTreeMap<String, String>>;
 
 #[tauri::command(async)]
 pub(crate) fn detect_steam_path() -> Option<String> {
+    if let Some(exe) = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(STEAM_KEY)
+        .ok()
+        .and_then(|key| key.get_value::<String, _>("SteamPath").ok())
+        .map(|dir| PathBuf::from(dir).join("steam.exe"))
+        .filter(|exe| exe.is_absolute() && exe.is_file())
+    {
+        return Some(exe.to_string_lossy().into_owned());
+    }
     [
         r"C:\Program Files (x86)\Steam\steam.exe",
         r"C:\Program Files\Steam\steam.exe",

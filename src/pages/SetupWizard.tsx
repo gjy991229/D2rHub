@@ -1,4 +1,3 @@
-import { SavedGamesSearch } from "../components/config/SavedGamesSearch";
 import React, { useEffect, useState } from "react";
 import { SteamPathField, type SteamInstallation } from "../components/accounts/SteamPathField";
 import { FolderOpen, Check, HardDrive, Save, Search, ArrowRight, Wrench, AlertTriangle, Globe } from "lucide-react";
@@ -91,7 +90,9 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
       const agent = await detectProgramDataAgentPath();
       const roaming = await detectAppDataRoamingBnetPath();
       const browser = await detectBrowserPath();
+      const blizzard = await invokeCommand<(string | null)[]>("detect_blizzard_paths").catch(() => null);
       setDetected({
+        battleNet: blizzard?.[0] ?? null, battleGame: blizzard?.[1] ?? null,
         cnSavedGames, globalSavedGames, agent, roaming,
         browser: browser ? browser[0] : null,
       });
@@ -180,11 +181,11 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     { key: "cn_battle_net_path" as const, title: "国服战网客户端", desc: "最终选择 Battle.net.exe；添加国服账号时必填，仅使用国际服时可跳过",
       icon: <HardDrive size={20} />,
       placeholder: "浏览选择国服 Battle.net.exe", isFile: true, required: false,
-      value: config.cn_battle_net_path, setValue: (v:string)=>setConfig(c=>({...c,cn_battle_net_path:v})), detected: null },
+      value: config.cn_battle_net_path, setValue: (v:string)=>setConfig(c=>({...c,cn_battle_net_path:v})), detected: detected.battleNet },
     { key: "cn_game_path" as const, title: "国服游戏安装目录", desc: "最终选择 Diablo II Resurrected 文件夹，内含 D2R.exe；前缀路径不限",
       icon: <FolderOpen size={20} />,
       placeholder: "浏览选择国服游戏安装目录", isFile: false, required: false,
-      value: config.cn_game_path, setValue: (v:string)=>setConfig(c=>({...c,cn_game_path:v})), detected: null },
+      value: config.cn_game_path, setValue: (v:string)=>setConfig(c=>({...c,cn_game_path:v})), detected: detected.battleGame },
     { key: "cn_saved_games_path" as const, title: "国服配置目录（可选）", desc: "最终选择 Diablo II Resurrected (CN) 文件夹；前缀路径不限，不要求 Settings.json",
       icon: <Save size={20} />,
       placeholder: "浏览选择国服配置目录", isFile: false, required: false,
@@ -192,7 +193,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     { key: "global_game_path" as const, title: "国际服游戏安装目录", desc: "最终选择 Diablo II Resurrected 文件夹，内含 D2R.exe；前缀路径不限",
       icon: <FolderOpen size={20} />,
       placeholder: "浏览选择国际服游戏安装目录", isFile: false, required: false,
-      value: config.global_game_path, setValue: (v:string)=>setConfig(c=>({...c,global_game_path:v})), detected: null },
+      value: config.global_game_path, setValue: (v:string)=>setConfig(c=>({...c,global_game_path:v})), detected: detected.battleGame },
     { key: "global_saved_games_path" as const, title: "国际服配置目录（可选）", desc: "最终选择 Diablo II Resurrected 文件夹；前缀路径不限，不要求 Settings.json",
       icon: <Save size={20} />,
       placeholder: "浏览选择国际服配置目录", isFile: false, required: false,
@@ -443,7 +444,6 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
               onChange={steam_path => setConfig(previous => ({ ...previous, steam_path }))} />
             {steamError && <p role="alert" className="text-xs text-warning">{steamError}</p>}
           </div>}
-          {(current.key === "cn_saved_games_path" || current.key === "global_saved_games_path") && <SavedGamesSearch en={en} apply={(field, path) => setConfig(c => ({ ...c, [field]: path }))} />}
           {current.detected && current.key !== "browser_path" && (
             <button
               type="button"
@@ -461,7 +461,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
               style={{ background: "var(--toast-warning-bg)", border: "1px solid var(--toast-warning-border)" }}>
               <AlertTriangle size={14} className="text-warning shrink-0 mt-0.5" />
               <p className="text-xs text-text-secondary leading-relaxed">
-                当前目录中未找到 Settings.json。使用全盘检索选中目录或保存新的配置目录时，Hub 会创建默认模板。
+                当前目录中未找到 Settings.json。保存新的配置目录时，Hub 会创建默认模板。
               </p>
             </div>
           )}

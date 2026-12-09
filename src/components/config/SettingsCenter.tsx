@@ -237,12 +237,13 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
     let cancelled = false;
     void Promise.allSettled([
       detectSavedGamesPath(), detectGlobalSavedGamesPath(), detectProgramDataAgentPath(),
-      detectAppDataRoamingBnetPath(), detectBrowserPath(),
+      detectAppDataRoamingBnetPath(), detectBrowserPath(), invokeCommand<(string | null)[]>("detect_blizzard_paths"),
     ]).then(results => {
       if (cancelled) return;
       const value = (index: number) => results[index].status === "fulfilled" ? results[index].value : null;
       const browser = value(4);
-      setDetectedPaths({ cnSavedGames: value(0) as string | null, globalSavedGames: value(1) as string | null,
+      const blizzard = value(5);
+      setDetectedPaths({ battleNet: Array.isArray(blizzard) ? blizzard[0] : null, battleGame: Array.isArray(blizzard) ? blizzard[1] : null, cnSavedGames: value(0) as string | null, globalSavedGames: value(1) as string | null,
         agent: value(2) as string | null, roaming: value(3) as string | null,
         browser: Array.isArray(browser) ? browser[0] : null });
     });

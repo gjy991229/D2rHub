@@ -1,4 +1,3 @@
-import { SavedGamesSearch } from "../../../components/config/SavedGamesSearch";
 import "./corePanels.css";
 import { SteamPathField } from "../../../components/accounts/SteamPathField";
 import { ShieldAlert } from "lucide-react";
@@ -29,6 +28,7 @@ interface InstallationProfileFieldsProps extends Pick<
 > {
   edition: "CN" | "Global";
   settingsAvailable: boolean | null;
+  detectedPaths: PathsPanelProps["detectedPaths"];
   detectedSavedGames: string | null;
 }
 
@@ -36,7 +36,7 @@ function InstallationProfileFields({
   edition,
   config,
   settingsAvailable,
-  detectedSavedGames,
+  detectedPaths, detectedSavedGames,
   updateConfig,
   pickFile,
   pickFolder,
@@ -85,7 +85,8 @@ function InstallationProfileFields({
           <label htmlFor="path-cn-bnet" className="text-xs text-text-muted block">国服战网客户端 (Battle.net.exe)</label>
           <div className="path-input-row">
             <input id="path-cn-bnet" aria-label="国服战网客户端 (Battle.net.exe)" title={config.cn_battle_net_path} placeholder={en ? "Choose Battle.net.exe" : "最终选择 Battle.net.exe"} type="text" value={config.cn_battle_net_path} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
-            <Button aria-label="浏览国服战网客户端" size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFile("cn_battle_net_path", "国服 Battle.net.exe", ["exe"])}>浏览</Button>
+            {detectedPaths.battleNet && <Button size="sm" title={detectedPaths.battleNet} onClick={() => applyDetectedPath("cn_battle_net_path", detectedPaths.battleNet)}>{en ? "Use registered path" : "使用登记路径"}</Button>}
+        <Button aria-label="浏览国服战网客户端" size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFile("cn_battle_net_path", "国服 Battle.net.exe", ["exe"])}>浏览</Button>
           </div>
           <p className="text-2xs text-text-muted">最终应选择：Battle.net.exe；前缀路径不限。</p>
         </>
@@ -94,6 +95,7 @@ function InstallationProfileFields({
       <label htmlFor={`path-${fields.game}`} className="text-xs text-text-muted block">游戏安装目录</label>
       <div className="path-input-row">
         <input id={`path-${fields.game}`} aria-label={`${label}游戏安装目录`} title={config[fields.game]} placeholder={en ? "Choose Diablo II Resurrected (containing D2R.exe)" : "最终选择 游戏文件夹（包含 D2R.exe）"} type="text" value={config[fields.game]} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
+        {detectedPaths.battleGame && <Button size="sm" title={detectedPaths.battleGame} onClick={() => applyDetectedPath(fields.game, detectedPaths.battleGame)}>{en ? "Use registered path" : "使用登记路径"}</Button>}
         <Button aria-label={`浏览${label}游戏安装目录`} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFolder(fields.game, `${label}游戏安装目录`)}>浏览</Button>
       </div>
 
@@ -116,7 +118,7 @@ function InstallationProfileFields({
         <div className="flex items-start gap-2 px-3 py-2.5 rounded-lg" style={{ background: "var(--toast-warning-bg)", border: "1px solid var(--toast-warning-border)" }}>
           <ShieldAlert size={14} className="text-warning shrink-0 mt-0.5" />
           <p className="text-xs text-text-secondary leading-relaxed">
-            {label}配置目录中未检测到 Settings.json，全盘检索选中此目录时将创建默认模板。
+            {label}配置目录中未检测到 Settings.json，保存新的配置目录时将创建默认模板。
           </p>
         </div>
       )}
@@ -138,11 +140,11 @@ export function PathsPanel({
     <div className="settings-content-grid settings-paths-grid">
       <div className="spatial-panel p-3 space-y-2">
         <h3 className="text-xs font-bold text-text-primary">核心程序路径</h3>
-        <SavedGamesSearch en={en} apply={(field, path) => updateConfig(next => { next[field] = path; })} />
         <InstallationProfileFields
           edition="CN"
           config={config}
           settingsAvailable={settingsAvailable.CN}
+          detectedPaths={detectedPaths}
           detectedSavedGames={detectedPaths.cnSavedGames}
           updateConfig={updateConfig}
           pickFile={pickFile}
@@ -154,6 +156,7 @@ export function PathsPanel({
           edition="Global"
           config={config}
           settingsAvailable={settingsAvailable.Global}
+          detectedPaths={detectedPaths}
           detectedSavedGames={detectedPaths.globalSavedGames}
           updateConfig={updateConfig}
           pickFile={pickFile}

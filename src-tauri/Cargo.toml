@@ -1,6 +1,6 @@
 [package]
 name = "d2rhub"
-version = "0.9.125-beta.9"
+version = "0.9.125-beta.10"
 description = "Diablo II Resurrected Multi-Account Manager"
 authors = ["D2RHub"]
 edition = "2021"
@@ -45,8 +45,6 @@ windows = { version = "0.58", features = [
     "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
-    "Win32_System_IO",
-    "Win32_System_Ioctl",
     "Win32_System_Ole",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
