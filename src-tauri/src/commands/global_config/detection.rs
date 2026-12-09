@@ -61,17 +61,187 @@ pub(crate) fn repair_auxiliary_path(
         .ok_or_else(|| AppError::ConfigReadError("配置尚未加载".into()))
 }
 
+const GAME_NAMES: [&str; 2] = ["Diablo II Resurrected", "Diablo II Resurrected (CN)"];
+
+fn default_saved_games() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join("Saved Games"))
+}
+
 fn detect_saved_games_path_for_edition(cn: bool) -> Option<String> {
-    let saved_games = dirs::home_dir()?.join("Saved Games");
-    std::fs::read_dir(&saved_games)
-        .ok()?
-        .flatten()
-        .find_map(|entry| {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let is_d2r = entry.path().is_dir() && name.starts_with("Diablo II Resurrected");
-            let is_cn = name.to_ascii_lowercase().contains("(cn)");
-            (is_d2r && is_cn == cn).then(|| saved_games.join(name).to_string_lossy().to_string())
-        })
+    let folder = default_saved_games()?.join(GAME_NAMES[usize::from(cn)]);
+    folder
+        .is_dir()
+        .then(|| folder.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn prepare_saved_games_folder(path: String) -> Result<(), crate::error::AppError> {
+    let folder = Path::new(&path);
+    let matches = folder.file_name().is_some_and(|name| {
+        GAME_NAMES
+            .iter()
+            .any(|game| name.eq_ignore_ascii_case(game))
+    });
+    if !folder.is_absolute() || !matches || !folder.is_dir() {
+        return Err(crate::error::AppError::ConfigReadError(
+            "无效的游戏配置目录".into(),
+        ));
+    }
+    crate::infrastructure::launch_settings::ensure_template(folder)
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct ScanProgress {
+    drive: String,
+    completed: usize,
+    total: usize,
+    directories: usize,
+}
+
+static ACTIVE_SCAN: std::sync::Mutex<
+    Option<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+pub fn cancel_saved_games_scan(id: String) {
+    if let Some((active, flag)) = ACTIVE_SCAN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        if active == &id {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+fn scan_drive(
+    root: &Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+    mut progress: impl FnMut(),
+    found: &mut [Vec<String>; 2],
+) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    let mut pending = vec![root.to_owned()];
+    while let Some(folder) = pending.pop() {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("检索已取消".into());
+        }
+        progress();
+        let saved = folder
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("Saved Games") || n == "保存的游戏");
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("检索已取消".into());
+            }
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.file_attributes() & 0x400 != 0 {
+                continue;
+            }
+            if saved {
+                if let Some(index) = GAME_NAMES
+                    .iter()
+                    .position(|name| entry.file_name().eq_ignore_ascii_case(name))
+                {
+                    found[index].push(entry.path().to_string_lossy().into_owned());
+                }
+            } else {
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn scan_saved_games(
+    id: String,
+    progress: tauri::ipc::Channel<ScanProgress>,
+) -> Result<[Vec<String>; 2], String> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let mut active = ACTIVE_SCAN.lock().unwrap_or_else(|e| e.into_inner());
+        if active.is_some() {
+            return Err("已有存档检索正在运行".into());
+        }
+        *active = Some((id, cancelled.clone()));
+    }
+    let result = (|| {
+        let mask = unsafe { GetLogicalDrives() };
+        let roots: Vec<_> = (0u8..26)
+            .filter(|i| mask & (1u32 << i) != 0)
+            .map(|i| format!("{}:\\", (b'A' + i) as char))
+            .filter(
+                |root| unsafe { GetDriveTypeW(&windows::core::HSTRING::from(root.as_str())) } == 3,
+            )
+            .collect();
+        let mut found = [Vec::new(), Vec::new()];
+        let mut count = 0;
+        for (completed, drive) in roots.iter().enumerate() {
+            let mut last = None;
+            scan_drive(
+                Path::new(drive),
+                &cancelled,
+                || {
+                    count += 1;
+                    if last.is_none_or(|time: std::time::Instant| time.elapsed().as_millis() >= 200)
+                    {
+                        if progress
+                            .send(ScanProgress {
+                                drive: drive.clone(),
+                                completed,
+                                total: roots.len(),
+                                directories: count,
+                            })
+                            .is_err()
+                        {
+                            cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        last = Some(std::time::Instant::now());
+                    }
+                },
+                &mut found,
+            )?;
+        }
+        for paths in &mut found {
+            paths.sort();
+        }
+        Ok(found)
+    })();
+    *ACTIVE_SCAN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    result
+}
+
+#[cfg(test)]
+mod saved_games_tests {
+    use super::*;
+
+    #[test]
+    fn scan_matches_only_game_directories_directly_under_saved_games() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let saved = root.join("user").join("Saved Games");
+        for name in GAME_NAMES {
+            std::fs::create_dir_all(saved.join(name)).unwrap();
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let mut found = [Vec::new(), Vec::new()];
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        scan_drive(&root, &cancelled, || {}, &mut found).unwrap();
+        for (i, paths) in found.iter().enumerate() {
+            assert_eq!(paths, &[saved.join(GAME_NAMES[i]).to_string_lossy()]);
+        }
+        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(scan_drive(&root, &cancelled, || {}, &mut found).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 /// 自动探测国服游戏存档路径。

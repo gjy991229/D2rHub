@@ -3998,6 +3998,20 @@ fn prepare_global_config_with_retired_accounts(
             }
         }
         validate_installation_paths(&cfg)?;
+        for (path, previous_path) in [
+            (
+                &cfg.cn_saved_games_path,
+                previous.map(|c| &c.cn_saved_games_path),
+            ),
+            (
+                &cfg.global_saved_games_path,
+                previous.map(|c| &c.global_saved_games_path),
+            ),
+        ] {
+            if !path.is_empty() && previous_path != Some(path) {
+                crate::infrastructure::launch_settings::ensure_template(Path::new(path))?;
+            }
+        }
     }
     cfg.resolve_rune_audio_target_account()?;
 

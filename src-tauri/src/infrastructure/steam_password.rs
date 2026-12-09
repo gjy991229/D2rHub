@@ -31,10 +31,26 @@ pub(crate) fn save(directory: &str, id: &str, login: &str, password: &str) -> Re
 }
 
 pub(crate) fn read(directory: &str, id: &str, login: &str) -> Result<String, AppError> {
+    read_optional(directory, id, login)?.ok_or_else(|| {
+        AppError::ConfigReadError("请在账号卡片的更多 → 重新配置中保存 Steam 密码".into())
+    })
+}
+
+pub(crate) fn read_optional(
+    directory: &str,
+    id: &str,
+    login: &str,
+) -> Result<Option<String>, AppError> {
     let mut ptr = std::ptr::null_mut();
-    unsafe { CredReadW(&target(directory, id), CRED_TYPE_GENERIC, 0, &mut ptr) }.map_err(|_| {
-        AppError::ConfigReadError("请在设置 → 账号与实例中保存此账号的 Steam 密码".into())
-    })?;
+    if let Err(error) = unsafe { CredReadW(&target(directory, id), CRED_TYPE_GENERIC, 0, &mut ptr) }
+    {
+        if error.code() == ERROR_NOT_FOUND.to_hresult() {
+            return Ok(None);
+        }
+        return Err(AppError::ConfigReadError(format!(
+            "读取 Steam 凭据失败：{error}"
+        )));
+    }
     let password = unsafe {
         let cred = &*ptr;
         let matching = !cred.UserName.is_null()
@@ -54,7 +70,9 @@ pub(crate) fn read(directory: &str, id: &str, login: &str) -> Result<String, App
         CredFree(ptr.cast());
         result
     };
-    password.ok_or_else(|| AppError::ConfigReadError("Steam 凭据无效，请重新保存密码".into()))
+    password
+        .map(Some)
+        .ok_or_else(|| AppError::ConfigReadError("Steam 凭据无效，请重新保存密码".into()))
 }
 
 pub(crate) fn remove(directory: &str, id: &str) -> Result<(), AppError> {

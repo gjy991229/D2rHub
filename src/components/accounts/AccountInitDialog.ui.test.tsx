@@ -92,6 +92,20 @@ it("requires a Steam password without requiring a Battle.net path", async () => 
   expect(mocks.createAccount).toHaveBeenCalledWith("BoHub", "steam", "KR", undefined, "zhTW", "zhTW", false, "bravo", "test-password");
 });
 
+it("rebinds an existing Steam account without starting Battle.net initialization", async () => {
+  const { onDone } = mount({ reinitializeAccount: { ...existing, auth_mode: "steam", steam_login: "alpha" } });
+  const name = screen.getByRole("combobox", { name: /Steam 登录名/ });
+  expect((name as HTMLInputElement).value).toBe("alpha");
+  fireEvent.change(name, { target: { value: "bravo" } });
+  const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Steam 密码"), { target: { value: "test-only" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(onDone).toHaveBeenCalledWith(existing.id));
+  expect(invokeCommand).toHaveBeenCalledWith("save_steam_password", { accountId: existing.id, steamLogin: "bravo", password: "test-only" });
+  expect(mocks.reinitializeAccount).not.toHaveBeenCalled();
+});
+
 describe("account creation wizard", () => {
   it("keeps the nickname, region, and language choices when returning or refreshing config", async () => {
     const user = userEvent.setup();

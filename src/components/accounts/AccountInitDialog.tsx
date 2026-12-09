@@ -69,7 +69,18 @@ const getTokenUrl = (region: string): string => {
   }
 };
 
-export function AccountInitDialog({ open, onClose, onDone, updateAccount, reinitializeAccount }: Props) {
+export function AccountInitDialog(props: Props) {
+  const { config } = useGlobalConfig();
+  const account = props.reinitializeAccount;
+  if (props.open && account?.auth_mode === "steam") {
+    return <SteamAccountDialog key={account.id} existing={account} en={config?.app_language === "en-US"} header={null}
+      alias={account.display_name} region={account.region ?? "KR"} language={account.language ?? ""} voice={account.voicelanguage ?? ""}
+      onBack={props.onClose} onClose={props.onClose} onDone={props.onDone} />;
+  }
+  return <AccountWizard {...props} />;
+}
+
+function AccountWizard({ open, onClose, onDone, updateAccount, reinitializeAccount }: Props) {
   const { config } = useGlobalConfig();
   const en = config?.app_language === "en-US";
   const copy = accountInitCopy[en ? "en-US" : "zh-CN"];

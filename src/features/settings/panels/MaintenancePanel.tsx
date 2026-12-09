@@ -188,7 +188,7 @@ export function MaintenancePanel({
           <div className="max-w-[68ch]">
             <h2 id="account-transfer-title" className="text-xs font-bold text-text-primary">账号迁移</h2>
             <p className="text-2xs text-text-muted mt-1 leading-relaxed">
-              导出账号元数据、独立画质配置与认证快照，不包含浏览器缓存。Token 会解密后以明文写入 JSON，导入时再使用目标设备的 Windows DPAPI 加密。
+              导出账号元数据、独立画质配置与认证快照，不包含浏览器缓存。Steam 密码与解密后的 Token 会以明文写入 JSON，导入时 Token 用目标设备的 Windows DPAPI 加密，Steam 密码写入 Windows 凭据管理器。
             </p>
           </div>
           <div className="flex gap-2">
@@ -223,7 +223,7 @@ export function MaintenancePanel({
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-text-primary">导出文件包含明文登录凭据</p>
                 <p className="text-2xs text-text-secondary mt-1 leading-relaxed max-w-[72ch]">
-                  任何获得这份 JSON 的人都可以使用其中的 Token 登录你的账号。请只保存到可信位置，不要发送给其他人；迁移完成后应立即安全删除。
+                  任何获得这份 JSON 的人都可以使用其中的 Steam 密码或 Token 登录你的账号。请只保存到可信位置，不要发送给其他人；迁移完成后应立即安全删除。
                 </p>
               </div>
             </div>

@@ -1175,6 +1175,7 @@ pub fn update_account_meta(
 pub fn save_steam_password(
     state: tauri::State<'_, SharedState>,
     account_id: String,
+    steam_login: Option<String>,
     password: String,
 ) -> Result<(), AppError> {
     let _lease = state
@@ -1191,7 +1192,35 @@ pub fn save_steam_password(
         .as_deref()
         .filter(|_| account.auth_mode.as_deref() == Some("steam"))
         .ok_or_else(|| AppError::ConfigReadError("请选择 Steam 账号".into()))?;
-    crate::infrastructure::steam_password::save(&cfg.accounts_dir, &account_id, login, &password)
+    let new_login = steam_login.as_deref().unwrap_or(login).trim();
+    if new_login.is_empty() || new_login.contains('\0') {
+        return Err(AppError::ConfigReadError("请选择 Steam 登录账号".into()));
+    }
+    if new_login.eq_ignore_ascii_case(login) {
+        if password.is_empty() {
+            crate::infrastructure::steam_password::read(&cfg.accounts_dir, &account_id, login)?;
+            return Ok(());
+        }
+        return crate::infrastructure::steam_password::save(
+            &cfg.accounts_dir,
+            &account_id,
+            login,
+            &password,
+        );
+    }
+    let mut updated = account.clone();
+    updated.steam_login = Some(new_login.to_owned());
+    AccountManager::save_meta(&cfg.accounts_dir, &updated)?;
+    if let Err(error) = crate::infrastructure::steam_password::save(
+        &cfg.accounts_dir,
+        &account_id,
+        new_login,
+        &password,
+    ) {
+        AccountManager::save_meta(&cfg.accounts_dir, &account)?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// 在共用同一套客户端与 Token 的国际服服务器之间切换。

@@ -45,7 +45,7 @@ export function useMaintenanceController(
       return;
     }
     if (!plaintextRiskAcknowledged) {
-      showToast("warning", "请先确认已理解明文 Token 的账号安全风险");
+      showToast("warning", "请先确认已理解明文 Steam 密码和 Token 的账号安全风险");
       return;
     }
     const date = new Date().toISOString().slice(0, 10);
@@ -66,8 +66,8 @@ export function useMaintenanceController(
       showToast(
         "warning",
         summary.plaintext_token_count > 0
-          ? `导出文件包含 ${summary.plaintext_token_count} 个明文 Token；请妥善保管并在迁移后删除`
-          : "导出文件仍包含账号认证快照，请妥善保管并在迁移后删除",
+          ? `导出文件包含 ${summary.plaintext_token_count} 个明文 Token，也可能包含 Steam 密码；请妥善保管并在迁移后删除`
+          : "导出文件可能包含明文 Steam 密码和账号认证快照，请妥善保管并在迁移后删除",
       );
       setExportPickerOpen(false);
       setPlaintextRiskAcknowledged(false);

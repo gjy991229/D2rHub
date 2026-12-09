@@ -1,3 +1,4 @@
+export { Channel } from "@tauri-apps/api/core";
 export { emitEvent, invokeCommand, listenEvent } from "./client";
 export {
   isTauriCommandName,

@@ -627,13 +627,13 @@ fn prepare_launch_settings(
         if !requested && context.installation.saved_games_directory.is_none() {
             return Ok(None);
         }
-        let path = context
-            .required_saved_games_directory()?
-            .join("Settings.json");
+        let folder = context.required_saved_games_directory()?;
+        let path = folder.join("Settings.json");
         launch_settings::recover(&path)?;
         if !requested {
             return Ok(None);
         }
+        launch_settings::ensure_template(folder)?;
         let (original, mut settings) = launch_settings::read_settings(&path)?;
         if meta.has_customized_settings {
             let private = AccountManager::account_dir_checked(&config.accounts_dir, &meta.id)?

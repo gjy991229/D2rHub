@@ -1,3 +1,4 @@
+import { SavedGamesSearch } from "../../../components/config/SavedGamesSearch";
 import "./corePanels.css";
 import { SteamPathField } from "../../../components/accounts/SteamPathField";
 import { ShieldAlert } from "lucide-react";
@@ -104,7 +105,7 @@ function InstallationProfileFields({
       <div className="path-input-row">
         <input id={`path-${fields.savedGames}`} aria-label={`${label}配置目录`} title={config[fields.savedGames]} placeholder={`最终选择 Diablo II Resurrected${isCn ? " (CN)" : ""}`} type="text" value={config[fields.savedGames]} readOnly className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-surface-hover text-xs border border-border-default text-text-primary" />
         <Button aria-label={`浏览${label}配置目录`} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => pickFolder(fields.savedGames, `${label}配置目录`)}>浏览</Button>
-        <Button aria-label={`使用探测到的${label}配置目录`} title={detectedSavedGames || (en ? "No default folder found. Browse to choose one." : "未探测到默认目录，请浏览选择")} disabled={!detectedSavedGames} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => applyDetectedPath(fields.savedGames, detectedSavedGames)}>探测</Button>
+        <Button aria-label={`使用探测到的${label}配置目录`} title={detectedSavedGames || (en ? "No default folder found. Browse to choose one." : "未探测到默认目录，请浏览选择")} disabled={!detectedSavedGames} size="sm" className="shrink-0 whitespace-nowrap" onClick={() => applyDetectedPath(fields.savedGames, detectedSavedGames)}>{en ? "Use default" : "使用默认目录"}</Button>
       </div>
 
 
@@ -115,7 +116,7 @@ function InstallationProfileFields({
         <div className="flex items-start gap-2 px-3 py-2.5 rounded-lg" style={{ background: "var(--toast-warning-bg)", border: "1px solid var(--toast-warning-border)" }}>
           <ShieldAlert size={14} className="text-warning shrink-0 mt-0.5" />
           <p className="text-xs text-text-secondary leading-relaxed">
-            {label}配置目录中未检测到 Settings.json，账号独立画质快照与覆盖暂不可用。
+            {label}配置目录中未检测到 Settings.json，全盘检索选中此目录时将创建默认模板。
           </p>
         </div>
       )}
@@ -137,6 +138,7 @@ export function PathsPanel({
     <div className="settings-content-grid settings-paths-grid">
       <div className="spatial-panel p-3 space-y-2">
         <h3 className="text-xs font-bold text-text-primary">核心程序路径</h3>
+        <SavedGamesSearch en={en} apply={(field, path) => updateConfig(next => { next[field] = path; })} />
         <InstallationProfileFields
           edition="CN"
           config={config}

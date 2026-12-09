@@ -815,7 +815,7 @@ export function AccountGridItem({
             <button type="button" onClick={() => { setMoreOpen(false); onBattleNetOnly(account.id); }}><Globe2 size={14} />{english ? 'Open Battle.net only' : '仅启动战网'}</button>
           )}
           {account.initialized && <button type="button" onClick={e => { setMoreOpen(false); void handleOpenFolder(e); }}><FolderOpen size={14} />{english ? 'Open account folder' : '打开配置目录'}</button>}
-          {account.auth_mode !== "steam" && <button type="button" disabled={reinit} onClick={e => { setMoreOpen(false); void handleReinit(e); }}><RotateCw size={14} />{english ? (account.auth_mode === 'token' ? 'Update Token' : 'Initialize account') : (account.auth_mode === 'token' && account.initialized ? '更新 Token' : reinitializeTitle === '重置' ? '重新初始化' : reinitializeTitle)}</button>}
+          {account.auth_mode === "steam" ? <button type="button" onClick={() => { setMoreOpen(false); onReinitialize?.(account); }}><RotateCw size={14} />{english ? "Reconfigure" : "重新配置"}</button> : <button type="button" disabled={reinit} onClick={e => { setMoreOpen(false); void handleReinit(e); }}><RotateCw size={14} />{english ? (account.auth_mode === 'token' ? 'Update Token' : 'Initialize account') : (account.auth_mode === 'token' && account.initialized ? '更新 Token' : reinitializeTitle === '重置' ? '重新初始化' : reinitializeTitle)}</button>}
           <button type="button" className="account-action-danger" onClick={handleDelete}><Trash2 size={14} />{english ? 'Delete account…' : '删除账号…'}</button>
         </div>
       </AnchoredPanel>

@@ -1,6 +1,6 @@
 [package]
 name = "d2rhub"
-version = "0.9.125-beta.6"
+version = "0.9.125-beta.7"
 description = "Diablo II Resurrected Multi-Account Manager"
 authors = ["D2RHub"]
 edition = "2021"

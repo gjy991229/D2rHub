@@ -1,3 +1,4 @@
+import { SavedGamesSearch } from "../components/config/SavedGamesSearch";
 import React, { useEffect, useState } from "react";
 import { SteamPathField, type SteamInstallation } from "../components/accounts/SteamPathField";
 import { FolderOpen, Check, HardDrive, Save, Search, ArrowRight, Wrench, AlertTriangle, Globe } from "lucide-react";
@@ -442,6 +443,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
               onChange={steam_path => setConfig(previous => ({ ...previous, steam_path }))} />
             {steamError && <p role="alert" className="text-xs text-warning">{steamError}</p>}
           </div>}
+          {(current.key === "cn_saved_games_path" || current.key === "global_saved_games_path") && <SavedGamesSearch en={en} apply={(field, path) => setConfig(c => ({ ...c, [field]: path }))} />}
           {current.detected && current.key !== "browser_path" && (
             <button
               type="button"
@@ -459,7 +461,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
               style={{ background: "var(--toast-warning-bg)", border: "1px solid var(--toast-warning-border)" }}>
               <AlertTriangle size={14} className="text-warning shrink-0 mt-0.5" />
               <p className="text-xs text-text-secondary leading-relaxed">
-                当前目录中未找到 Settings.json。账号创建、登录和多开不受影响，但画质配置相关功能暂不可用。请先启动一次游戏生成该文件，或稍后在设置中修正配置目录。
+                当前目录中未找到 Settings.json。使用全盘检索选中目录或保存新的配置目录时，Hub 会创建默认模板。
               </p>
             </div>
           )}

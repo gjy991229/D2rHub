@@ -114,16 +114,45 @@ impl Drop for TemporarySettingsOverride {
     }
 }
 
+pub(crate) fn ensure_template(folder: &Path) -> Result<(), AppError> {
+    let path = folder.join("Settings.json");
+    if path.is_file() {
+        return Ok(());
+    }
+    // Publish the entire template at once, preserving any file the game creates concurrently.
+    match atomic_write(&path, include_bytes!("default_game_settings.json"), false) {
+        Err(_) if path.is_file() => Ok(()),
+        result => result,
+    }
+}
+
 pub(crate) fn copy_private_to_system(source: &Path, destination: &Path) -> Result<(), AppError> {
     recover(destination)?;
-    read_settings(destination)?;
+    let replace = destination.try_exists()?;
     let (bytes, _) = read_settings(source)?;
-    atomic_write(destination, &bytes, true)
+    atomic_write(destination, &bytes, replace)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creates_missing_settings_and_preserves_existing_files_during_detection() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let settings = root.join("Settings.json");
+        let source = root.join("private.json");
+        let bytes = br#"{"Framerate Cap":90}"#;
+        fs::write(&source, bytes).unwrap();
+        copy_private_to_system(&source, &settings).unwrap();
+        ensure_template(&root).unwrap();
+        assert_eq!(fs::read(&settings).unwrap(), bytes);
+        fs::remove_file(&settings).unwrap();
+        ensure_template(&root).unwrap();
+        assert!(read_settings(&settings).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn recovery_restores_only_the_bytes_installed_by_the_interrupted_launch() {
