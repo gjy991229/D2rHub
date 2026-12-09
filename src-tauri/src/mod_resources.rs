@@ -398,12 +398,19 @@ fn publish_catalog(
     if let Ok(bytes) = fs::read(path) {
         if let Ok(saved) = serde_json::from_slice::<Catalog>(&bytes) {
             if validate_catalog(&saved).is_ok() {
-                candidate = select_catalog(candidate, saved)?;
+                if saved.revision > candidate.revision
+                    || (!persist && saved.revision == candidate.revision)
+                {
+                    candidate = saved;
+                }
             }
         }
     }
     if let Some(known) = current.as_ref() {
-        candidate = select_catalog(candidate, known.clone())?;
+        if known.revision > candidate.revision || (!persist && known.revision == candidate.revision)
+        {
+            candidate = known.clone();
+        }
     }
     let mut warning = (persist && requested_revision < candidate.revision)
         .then(|| "远端资源清单较旧，继续使用已验证版本".to_string());
@@ -419,26 +426,6 @@ fn publish_catalog(
     }
     *current = Some(candidate.clone());
     Ok((candidate, warning))
-}
-fn select_catalog(current: Catalog, mut candidate: Catalog) -> Result<Catalog, String> {
-    if current.revision == candidate.revision {
-        // Local projections of a resource release carry the bundling Hub's compatibility range.
-        // The release metadata, mirrors and every payload must still match.
-        candidate.hub_min.clone_from(&current.hub_min);
-        candidate
-            .hub_max_exclusive
-            .clone_from(&current.hub_max_exclusive);
-    }
-    let (current, candidate) = if current.revision > candidate.revision {
-        (candidate, current)
-    } else {
-        (current, candidate)
-    };
-    serde_json::from_value(crate::downloads::select_index(
-        Some(serde_json::to_value(current).map_err(err)?),
-        serde_json::to_value(candidate).map_err(err)?,
-    )?)
-    .map_err(err)
 }
 fn save_catalog(path: &Path, c: &Catalog) -> Result<(), String> {
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -820,13 +807,17 @@ mod tests {
     }
 
     #[test]
-    fn cached_resource_ranges_can_differ_but_payloads_cannot() {
+    fn online_catalog_replaces_same_revision_cached_mods() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("catalog.json");
+        let cache = Mutex::new(None);
         let bundled: Catalog = serde_json::from_str(EMBEDDED).unwrap();
-        let mut previous = bundled.clone();
-        previous.hub_max_exclusive = "0.9.124".into();
-        assert!(select_catalog(bundled.clone(), previous.clone()).is_ok());
-        previous.assets[0].size += 1;
-        assert!(select_catalog(bundled, previous).is_err());
+        let mut remote = bundled.clone();
+        remote.assets[0].size += 1;
+        publish_catalog(&cache, &path, bundled.clone(), true).unwrap();
+        publish_catalog(&cache, &path, remote.clone(), true).unwrap();
+        let (selected, _) = publish_catalog(&Mutex::new(None), &path, bundled, false).unwrap();
+        assert_eq!(selected.assets[0].size, remote.assets[0].size);
     }
 
     #[test]

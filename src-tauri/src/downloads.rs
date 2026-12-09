@@ -384,6 +384,31 @@ pub(crate) async fn fetch_online_index(
     let first = preference(app, state).await?;
     let second = if first == "gitee" { "github" } else { "gitee" };
     let (a, b) = tokio::join!(index_body(&first, kind), index_body(second, kind));
+    if kind == "resources" {
+        // Reissued Mods may reuse a revision. Prefer the configured mirror on ties.
+        let mut selected = None::<Value>;
+        let mut errors = Vec::new();
+        for response in [a, b] {
+            match response.and_then(|value| {
+                validate(&value)?;
+                Ok(value)
+            }) {
+                Ok(value) => {
+                    if selected
+                        .as_ref()
+                        .is_none_or(|old| value["revision"].as_u64() > old["revision"].as_u64())
+                    {
+                        selected = Some(value);
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        let online = selected.ok_or_else(|| errors.join("；"))?;
+        return Ok(anchor
+            .filter(|old| old["revision"].as_u64() > online["revision"].as_u64())
+            .unwrap_or(online));
+    }
     choose_indices(anchor, [a, b], validate)
 }
 
