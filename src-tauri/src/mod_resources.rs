@@ -324,7 +324,9 @@ fn executable_game_version(path: &Path) -> Result<String, String> {
             let utf16 = s
                 .as_chunks::<2>()
                 .0
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
                 .take_while(|n| *n != 0)
                 .collect::<Vec<_>>();
             let text = String::from_utf16_lossy(&utf16);
