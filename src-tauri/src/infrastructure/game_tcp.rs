@@ -170,6 +170,8 @@ mod network_readiness_tests {
 
     #[test]
     fn readiness_rejects_other_processes_and_non_established_connections() {
+        assert!(tcp_connection_indicates_online_readiness(42, 42, 5, 1119));
+        assert!(!tcp_connection_indicates_online_readiness(42, 42, 5, 443));
         assert!(!tcp_connection_indicates_online_readiness(42, 7, 5, 1119));
         assert!(!tcp_connection_indicates_online_readiness(42, 42, 2, 1119));
     }

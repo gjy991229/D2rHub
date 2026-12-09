@@ -3151,7 +3151,7 @@ async fn launch_single(
         state,
         cancellation_ticket,
         &game,
-        monitor,
+        Some(monitor),
         &mutex_state,
         d2r_started_at,
         emit,
@@ -3293,7 +3293,7 @@ async fn wait_for_game_login(
     state: &SharedState,
     cancellation_ticket: CancellationTicket,
     game: &LaunchedAccountGame<'_>,
-    monitor: &WebTokenChangeMonitor,
+    monitor: Option<&WebTokenChangeMonitor>,
     mutex_state: &MutexRemovalState,
     d2r_started_at: std::time::Instant,
     emit: impl Fn(&str, &str, &str),
@@ -3321,12 +3321,19 @@ async fn wait_for_game_login(
                 emit("connect", "running", "当前游戏 PID 已建立 TCP 1119 连接");
             }
         }
-        let changed = monitor.changed()?;
+        let changed = match monitor {
+            Some(token) => token.changed()?,
+            None => tcp_seen,
+        };
         if changed && !change_logged {
             emit(
                 "connect",
                 "ok",
-                "WEB_TOKEN 已达到登录变化次数，停止登录按键",
+                if monitor.is_some() {
+                    "WEB_TOKEN 已达到登录变化次数，停止登录按键"
+                } else {
+                    "当前游戏已建立 TCP 1119 连接，停止登录按键"
+                },
             );
             change_logged = true;
         }
@@ -3338,10 +3345,19 @@ async fn wait_for_game_login(
             return Ok(());
         }
         if start.elapsed() >= std::time::Duration::from_secs(60) {
+            let token_status = monitor
+                .map(|token| {
+                    format!(
+                        "WEB_TOKEN 已变化 {}/{} 次；",
+                        token.change_count().unwrap_or_default(),
+                        token.required_changes()
+                    )
+                })
+                .unwrap_or_default();
             return Err(format!(
-                "等待登录与互斥清除超时：WEB_TOKEN 已变化 {}/{} 次；互斥句柄 {}；TCP 1119 {}；已停止队列",
-                monitor.change_count().unwrap_or_default(), monitor.required_changes(),
-                mutex_state.diagnostics(), if tcp_seen {"已观测"} else {"未观测"}
+                "等待登录与互斥清除超时：{token_status}互斥句柄 {}；TCP 1119 {}；已停止队列",
+                mutex_state.diagnostics(),
+                if tcp_seen { "已观测" } else { "未观测" }
             ));
         }
         let now = std::time::Instant::now();
@@ -3349,7 +3365,11 @@ async fn wait_for_game_login(
             let sent = crate::infrastructure::system::send_keys_to_window(game.pid);
             key_attempts += 1;
             if key_attempts == 1 || key_attempts.is_multiple_of(10) {
-                emit("connect", "running", &format!("持续发送登录按键：第 {key_attempts} 次，结果 {sent:?}，WEB_TOKEN 已变化 {}/{} 次", monitor.change_count().unwrap_or_default(), monitor.required_changes()));
+                emit(
+                    "connect",
+                    "running",
+                    &format!("持续发送登录按键：第 {key_attempts} 次，结果 {sent:?}"),
+                );
             }
             next_key_send = now + std::time::Duration::from_millis(500);
         }
@@ -3446,11 +3466,6 @@ async fn launch_game_client(
             Ok(client) => client,
             Err(error) => return account_path_error(account_id, error),
         };
-        let monitor =
-            match WebTokenChangeMonitor::capture(&context.token_registry_path(), account_id, 2) {
-                Ok(monitor) => monitor,
-                Err(error) => return account_path_error(account_id, error),
-            };
         if is_cancelled(state, cancellation_ticket) {
             return cancelled();
         }
@@ -3463,7 +3478,7 @@ async fn launch_game_client(
             "running",
             "已确认 Steam 账号，正在启动暗黑 II 重制版",
         );
-        monitor
+        None
     } else {
         let monitor = match prepare_token_login(context, meta) {
             Ok(monitor) => monitor,
@@ -3480,7 +3495,7 @@ async fn launch_game_client(
         {
             return account_path_error(account_id, error.into());
         }
-        monitor
+        Some(monitor)
     };
 
     // 5. 等待进程
@@ -3697,7 +3712,7 @@ async fn launch_game_client(
         state,
         cancellation_ticket,
         &game,
-        &token_change_monitor,
+        token_change_monitor.as_ref(),
         &mutex_state,
         d2r_started_at,
         emit,
