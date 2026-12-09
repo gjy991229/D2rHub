@@ -9,8 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 use sysinfo::{ProcessesToUpdate, System};
-use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+use winreg::{
+    enums::{HKEY_CURRENT_USER, KEY_SET_VALUE},
+    RegKey,
+};
 
+const STEAM_KEY: &str = r"Software\Valve\Steam";
 const APP_ID: u32 = 2536520;
 
 type Accounts = BTreeMap<String, BTreeMap<String, String>>;
@@ -137,6 +141,58 @@ fn active_session() -> Option<(u32, u32)> {
     ))
 }
 
+fn select_account(root: &Path, login: &str) -> Result<(), AppError> {
+    let accounts = read_accounts(root)?;
+    let text = preferred_accounts(accounts, login)?;
+    let registry = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(STEAM_KEY, KEY_SET_VALUE | winreg::enums::KEY_QUERY_VALUE)?;
+    let previous = match registry.get_value::<String, _>("AutoLoginUser") {
+        Ok(name) => Some(name),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    registry.set_value("AutoLoginUser", &login)?;
+    let Some(text) = text else {
+        return Ok(());
+    };
+    if let Err(error) = super::launch_settings::atomic_write(
+        &root.join("config/loginusers.vdf"),
+        text.as_bytes(),
+        true,
+    ) {
+        match previous {
+            Some(value) => registry.set_value("AutoLoginUser", &value)?,
+            None => registry.delete_value("AutoLoginUser")?,
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn preferred_accounts(mut accounts: Accounts, login: &str) -> Result<Option<String>, AppError> {
+    if !accounts.values().any(|fields| {
+        fields
+            .get("AccountName")
+            .is_some_and(|name| name.eq_ignore_ascii_case(login))
+    }) {
+        return Ok(None);
+    }
+    for fields in accounts.values_mut() {
+        let selected = fields
+            .get("AccountName")
+            .is_some_and(|name| name.eq_ignore_ascii_case(login));
+        let key = fields
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case("MostRecent"))
+            .cloned()
+            .unwrap_or_else(|| "MostRecent".into());
+        fields.insert(key, if selected { "1" } else { "0" }.into());
+    }
+    keyvalues_serde::to_string_with_key(&accounts, "users")
+        .map(Some)
+        .map_err(|_| AppError::ConfigWriteError("无法更新 Steam 账号选择".into()))
+}
+
 pub(crate) struct SteamClient {
     root: PathBuf,
     pid: u32,
@@ -206,6 +262,63 @@ pub(crate) async fn login_client(
     if let Some(client) = SteamClient::for_login(root, &exe, login) {
         return Ok(client);
     }
+    if let Some(previous) = sys.processes().values().find(|p| {
+        p.exe()
+            .is_some_and(|path| super::system::executable_paths_match(path, &exe))
+    }) {
+        let session = active_session();
+        if session.map(|(pid, _)| pid) != Some(previous.pid().as_u32()) {
+            return Err(AppError::ConfigReadError(
+                "Steam 会话尚未就绪，已停止切号".into(),
+            ));
+        }
+        let client_guard =
+            super::system::LaunchProcessGuard::capture(previous.pid().as_u32(), &exe)
+                .ok_or_else(|| AppError::Unknown("无法核对原 Steam 进程".into()))?;
+        let game_exe = installed_game(&steam)?.join("D2R.exe");
+        let games = sys
+            .processes()
+            .values()
+            .filter(|p| {
+                p.exe()
+                    .is_some_and(|path| super::system::executable_paths_match(path, &game_exe))
+            })
+            .map(|p| {
+                super::system::LaunchProcessGuard::capture(p.pid().as_u32(), &game_exe)
+                    .ok_or_else(|| AppError::Unknown("无法核对已有游戏进程，已停止切号".into()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if cancelled() {
+            return Err(AppError::LaunchCancelled);
+        }
+        if active_session() != session || !client_guard.is_running() || !previous.kill() {
+            return Err(AppError::Unknown(
+                "无法结束已核实的 Steam 客户端，已停止切号".into(),
+            ));
+        }
+        let start = Instant::now();
+        while !client_guard.has_exited() {
+            if cancelled() {
+                return Err(AppError::LaunchCancelled);
+            }
+            if start.elapsed() >= Duration::from_secs(15) {
+                return Err(AppError::Unknown("等待 Steam 客户端退出超时".into()));
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        if !games.is_empty() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        if games.iter().any(|g| !g.is_running()) {
+            return Err(AppError::Unknown(
+                "Steam 退出后已有游戏进程已结束，已停止队列".into(),
+            ));
+        }
+    }
+    if cancelled() {
+        return Err(AppError::LaunchCancelled);
+    }
+    select_account(root, login)?;
     Command::new(&exe)
         .current_dir(root)
         .args(["-login", login, password])
@@ -262,5 +375,33 @@ mod tests {
         }
         assert!(installation(root.join("missing").to_str().unwrap()).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn selects_b_by_login_name_and_preserves_the_other_saved_fields() {
+        let fixture = r#""users" {
+            "76561197960265729" { "AccountName" "alpha" "MostRecent" "1" "PersonaName" "shared" }
+            "76561197960265730" { "AccountName" "bravo" "mostrecent" "0" "PersonaName" "shared" "RememberPassword" "1" }
+        }"#;
+        let before: Accounts = keyvalues_serde::from_str(fixture).unwrap();
+        assert_eq!(account_id(&before, "BRAVO").unwrap(), 2);
+        assert!(account_id(&before, "shared").is_err());
+        assert!(preferred_accounts(before.clone(), "new-login")
+            .unwrap()
+            .is_none());
+        let serialized = preferred_accounts(before.clone(), "BRAVO")
+            .unwrap()
+            .unwrap();
+        let (after, key): (Accounts, _) = keyvalues_serde::from_str_with_key(&serialized).unwrap();
+        assert_eq!(key, "users");
+        let mut expected = before;
+        expected
+            .get_mut("76561197960265729")
+            .unwrap()
+            .insert("MostRecent".into(), "0".into());
+        expected
+            .get_mut("76561197960265730")
+            .unwrap()
+            .insert("mostrecent".into(), "1".into());
+        assert_eq!(after, expected);
     }
 }
