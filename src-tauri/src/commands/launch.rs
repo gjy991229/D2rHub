@@ -633,13 +633,11 @@ fn prepare_launch_settings(
         if !requested {
             return Ok(None);
         }
-        launch_settings::ensure_template(folder)?;
-        let (original, mut settings) = launch_settings::read_settings(&path)?;
-        if meta.has_customized_settings {
+        let private_settings = if meta.has_customized_settings {
             let private = AccountManager::account_dir_checked(&config.accounts_dir, &meta.id)?
                 .join("Settings.json");
             match launch_settings::read_settings(&private) {
-                Ok((_, saved)) => settings = saved,
+                Ok((_, saved)) => Some(saved),
                 Err(error) => {
                     emit(
                         "copy",
@@ -649,10 +647,22 @@ fn prepare_launch_settings(
                     if graphics.is_none() && layout.is_none() {
                         return Ok(None);
                     }
+                    None
                 }
             }
-        }
-        apply_window_settings(path, original, settings, graphics, layout).map(Some)
+        } else {
+            None
+        };
+        launch_settings::ensure_template(folder)?;
+        let (original, system_settings) = launch_settings::read_settings(&path)?;
+        apply_window_settings(
+            path,
+            original,
+            private_settings.unwrap_or(system_settings),
+            graphics,
+            layout,
+        )
+        .map(Some)
     })();
     result.unwrap_or_else(|error| {
         emit(
