@@ -7,6 +7,8 @@
 
 [下载安装](https://github.com/gjy991229/D2RHub/releases/latest) · [使用手册](docs/user-guide.html) · [更新记录](CHANGELOG.md)
 
+**交流反馈 QQ 群：1070676143**
+
 Mod 加工器随 Hub 安装和更新。LiteHub、BoHub、NullHub 可在应用内按需下载。[加工器源码](https://github.com/gjy991229/d2r-audio-mod)
 
 ## 本地数据与边界
