@@ -1115,140 +1115,81 @@ pub(crate) fn preflight_account_meta(
 
 /// Terminate only Battle.net processes owned by this installation profile.
 /// `/T` includes descendants of the matched process without claiming unrelated Agent.exe trees.
-fn kill_battle_net_for_context(context: &LaunchContext, flush_before_kill: bool) {
-    let Ok(expected_path) = context.battle_net_executable() else {
-        return;
-    };
-    if flush_before_kill {
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+async fn failure_cleanup_with_auth_sync(
+    emit: impl Fn(&str, &str, &str),
+    config: &GlobalConfig,
+    context: &LaunchContext,
+    account_id: &str,
+    preserved_default_mod_args: Option<&str>,
+    reason: &str,
+) -> LaunchResult {
+    emit(
+        "cleanup",
+        "running",
+        &format!("{reason}，正在关闭战网并检查认证状态..."),
+    );
+    let config = config.clone();
+    let context = context.clone();
+    let account = account_id.to_owned();
+    let default_mod = preserved_default_mod_args.map(str::to_owned);
+    let sync = tokio::task::spawn_blocking(move || {
+        let path = context.battle_net_executable().map_err(|e| e.to_string())?;
+        crate::infrastructure::system::close_bnet_for_auth_sync(path)?;
+        let dir = checked_account_dir(&config, &account)
+            .map_err(|res| res.error.unwrap_or_else(|| "账号目录不可用".into()))?;
+        // 在暂存目录校验本次实际导出的 UnifiedAuth，失败时保留原账号快照。
+        match default_mod.as_deref() {
+            Some(args) => {
+                crate::commands::account::sync_back_to_account_preserving_mod(&dir, &config, args)
+            }
+            None => crate::commands::account::sync_back_to_account(&dir, &config),
+        }
+        .map_err(|e| e.to_string())
+    })
+    .await;
+    match sync {
+        Ok(Ok(())) => crate::logger::log_msg(
+            "INFO",
+            "Launch",
+            &format!("[Account {account_id}] 认证状态已回写"),
+        ),
+        Ok(Err(e)) => crate::logger::log_msg(
+            "WARN",
+            "Launch",
+            &format!("[Account {account_id}] 认证状态未回写: {e}"),
+        ),
+        Err(e) => crate::logger::log_msg(
+            "WARN",
+            "Launch",
+            &format!("[Account {account_id}] 清理线程异常: {e}"),
+        ),
     }
-
-    let mut system = sysinfo::System::new();
-    system.refresh_processes(sysinfo::ProcessesToUpdate::All);
-    let process_ids: Vec<u32> = system
-        .processes()
-        .values()
-        .filter(|process| {
-            process
-                .name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case("Battle.net.exe")
-                && process.exe().is_some_and(|actual| {
-                    crate::infrastructure::system::executable_paths_match(actual, expected_path)
-                })
-        })
-        .map(|process| process.pid().as_u32())
-        .collect();
-    for process_id in process_ids {
-        let _ = silent_cmd("taskkill")
-            .args(["/F", "/T", "/PID", &process_id.to_string()])
-            .output();
+    emit("done", "error", reason);
+    LaunchResult {
+        account_id: account_id.to_string(),
+        success: false,
+        d2r_pid: None,
+        error: Some(reason.to_owned()),
+        mutex_killed: false,
     }
 }
 
-/// 取消前检查战网状态：
-/// - 已登录（进程≥7）：先优雅关闭战网让其 flush 注册表，再回写备份
-/// - 运行中但未登录：直接强杀，不回写（注册表中是刚恢复的旧数据，无保存价值）
 async fn cancel_with_cleanup(
+    emit: impl Fn(&str, &str, &str),
     config: &GlobalConfig,
     context: &LaunchContext,
     account_id: &str,
     preserved_default_mod_args: Option<&str>,
 ) -> LaunchResult {
-    // 取消清理只能认领当前 Launch Context 对应的 Battle.net，绝不回退到其他版本。
-    let bnet_count = context
-        .battle_net_executable()
-        .ok()
-        .map(|path| {
-            crate::infrastructure::system::count_bnet_processes_for_path(&path.to_string_lossy())
-        })
-        .unwrap_or(0);
-    let bnet_logged_in = bnet_count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD;
-
-    if bnet_logged_in {
-        crate::logger::log_msg(
-            "INFO",
-            "Launch",
-            &format!(
-                "[Account {}] 取消时检测到战网已登录 ({}进程)，先关闭战网再回写认证状态...",
-                account_id, bnet_count
-            ),
-        );
-
-        // 给当前版本的 BNet 时间 flush，再只终止其进程树。
-        kill_battle_net_for_context(context, true);
-
-        let account_dir = match checked_account_dir(config, account_id) {
-            Ok(dir) => dir,
-            Err(res) => return res,
-        };
-        let config_clone = config.clone();
-        let account_dir_clone = account_dir.clone();
-        let preserved_default_mod_args = preserved_default_mod_args.map(str::to_string);
-        let sync_res =
-            tokio::task::spawn_blocking(move || match preserved_default_mod_args.as_deref() {
-                Some(default_mod_args) => {
-                    crate::commands::account::sync_back_to_account_preserving_mod(
-                        &account_dir_clone,
-                        &config_clone,
-                        default_mod_args,
-                    )
-                }
-                None => crate::commands::account::sync_back_to_account(
-                    &account_dir_clone,
-                    &config_clone,
-                ),
-            })
-            .await;
-
-        match sync_res {
-            Ok(Ok(())) => {
-                crate::logger::log_msg(
-                    "INFO",
-                    "Launch",
-                    &format!("[Account {}] 取消完成，认证状态已回写", account_id),
-                );
-            }
-            Ok(Err(e)) => {
-                crate::logger::log_msg(
-                    "WARN",
-                    "Launch",
-                    &format!(
-                        "[Account {}] 取消完成，但认证状态回写失败: {}",
-                        account_id, e
-                    ),
-                );
-            }
-            Err(e) => {
-                crate::logger::log_msg(
-                    "WARN",
-                    "Launch",
-                    &format!(
-                        "[Account {}] 取消完成，但认证状态回写线程异常: {:?}",
-                        account_id, e
-                    ),
-                );
-            }
-        }
-    } else if bnet_count > 0 {
-        crate::logger::log_msg(
-            "INFO",
-            "Launch",
-            &format!(
-                "[Account {}] 取消时战网未登录 ({}进程)，直接关闭不保存",
-                account_id, bnet_count
-            ),
-        );
-        kill_battle_net_for_context(context, false);
-    }
-
-    LaunchResult {
-        account_id: account_id.to_string(),
-        success: false,
-        d2r_pid: None,
-        error: Some("启动已被用户取消".to_string()),
-        mutex_killed: false,
-    }
+    failure_cleanup_with_auth_sync(
+        emit,
+        config,
+        context,
+        account_id,
+        preserved_default_mod_args,
+        "启动已被用户取消",
+    )
+    .await
 }
 
 // ── 一键启动 ──
@@ -1457,7 +1398,7 @@ async fn prepare_bnet_environment(
     account_id: &str,
     wait_login: bool,
     options: BnetPreparationOptions<'_>,
-) -> Result<LaunchContext, LaunchResult> {
+) -> Result<(LaunchContext, GlobalConfig), LaunchResult> {
     let repaired_config =
         crate::commands::global_config::detection::repair_auxiliary_path(state, app, false)
             .map_err(|error| account_path_error(account_id, error))?;
@@ -1761,8 +1702,8 @@ async fn prepare_bnet_environment(
         let mut bnet_ready = false;
         for i in 1..=60 {
             if is_cancelled(state, cancellation_ticket) {
-                emit("done", "error", "已取消，正在保存状态...");
                 return Err(cancel_with_cleanup(
+                    emit,
                     config,
                     &context,
                     account_id,
@@ -1822,13 +1763,18 @@ async fn prepare_bnet_environment(
     }
 
     if is_cancelled(state, cancellation_ticket) {
-        emit("done", "error", "已取消，正在保存状态...");
-        return Err(
-            cancel_with_cleanup(config, &context, account_id, preserved_default_mod_args).await,
-        );
+        return Err(cancel_with_cleanup(
+            emit,
+            config,
+            &context,
+            account_id,
+            preserved_default_mod_args,
+        )
+        .await);
     }
 
-    Ok(context)
+    // 收尾必须从本次实际恢复到的目录读取，避免自动修复路径后仍使用旧配置。
+    Ok((context, effective_config))
 }
 
 async fn launch_single_bnet_only(
@@ -1850,7 +1796,7 @@ async fn launch_single_bnet_only(
         );
     };
 
-    if let Err(res) = prepare_bnet_environment(
+    let (_, effective_config) = match prepare_bnet_environment(
         app,
         config,
         state,
@@ -1861,8 +1807,10 @@ async fn launch_single_bnet_only(
     )
     .await
     {
-        return res;
-    }
+        Ok(prepared) => prepared,
+        Err(res) => return res,
+    };
+    let config = &effective_config;
 
     // Step 4: 回写最新认证状态（战网登录后 token 可能已刷新）
     emit("cleanup", "running", "正在回写认证状态...");
@@ -2651,7 +2599,7 @@ async fn launch_single(
         .await;
     }
 
-    let context = match prepare_bnet_environment(
+    let (context, effective_config) = match prepare_bnet_environment(
         app,
         config,
         state,
@@ -2665,9 +2613,10 @@ async fn launch_single(
     )
     .await
     {
-        Ok(context) => context,
+        Ok(prepared) => prepared,
         Err(result) => return result,
     };
+    let config = &effective_config;
     let _settings_override = prepare_launch_settings(
         config,
         &context,
@@ -2707,8 +2656,8 @@ async fn launch_single(
 
     while wait_start.elapsed().as_secs() < timeout_secs {
         if is_cancelled(state, cancellation_ticket) {
-            emit("done", "error", "已取消，正在保存状态...");
             return cancel_with_cleanup(
+                emit,
                 config,
                 &context,
                 account_id,
@@ -3098,21 +3047,33 @@ async fn launch_single(
             pid
         }
         None => {
+            if is_cancelled(state, cancellation_ticket) {
+                return cancel_with_cleanup(
+                    emit,
+                    config,
+                    &context,
+                    account_id,
+                    preserved_default_mod_args.as_deref(),
+                )
+                .await;
+            }
             let error = last_launch_error.unwrap_or_else(|| "等待游戏进程启动超时".to_string());
             emit("game", "error", &error);
-            return LaunchResult {
-                account_id: account_id.to_string(),
-                success: false,
-                d2r_pid: None,
-                error: Some(error),
-                mutex_killed: false,
-            };
+            return failure_cleanup_with_auth_sync(
+                emit,
+                config,
+                &context,
+                account_id,
+                preserved_default_mod_args.as_deref(),
+                &error,
+            )
+            .await;
         }
     };
 
     if is_cancelled(state, cancellation_ticket) {
-        emit("done", "error", "已取消，正在保存状态...");
         return cancel_with_cleanup(
+            emit,
             config,
             &context,
             account_id,
@@ -3170,6 +3131,7 @@ async fn launch_single(
     mutex_task.abort();
     if is_cancelled(state, cancellation_ticket) {
         return cancel_with_cleanup(
+            emit,
             config,
             &context,
             account_id,
@@ -4475,6 +4437,41 @@ mod tests {
 
         assert!(error.to_string().contains("Mod 启动参数无效"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn failed_cleanup_keeps_the_launch_reason_and_finishes_progress() {
+        let root = temp_dir("bnet_cleanup_error");
+        let config = configure_global_install(&root, true);
+        let mut meta = AccountMeta::new("acount1");
+        meta.region = Some("CN".into());
+        meta.auth_mode = Some("bnet".into());
+        let mut context =
+            super::LaunchContext::for_account(&config, &meta, ContextPurpose::LaunchGame).unwrap();
+        // 无法确定目标路径，必须在触碰真实进程和注册表前停止。
+        context.installation.battle_net_executable = None;
+        for reason in [
+            "启动已被用户取消",
+            "等待游戏进程启动超时",
+            "发送游戏启动指令失败",
+        ] {
+            let events = std::cell::RefCell::new(Vec::new());
+            let emit = |step: &str, status: &str, _: &str| {
+                events.borrow_mut().push(format!("{step}/{status}"))
+            };
+            let result = if reason == "启动已被用户取消" {
+                super::cancel_with_cleanup(emit, &config, &context, &meta.id, None).await
+            } else {
+                super::failure_cleanup_with_auth_sync(
+                    emit, &config, &context, &meta.id, None, reason,
+                )
+                .await
+            };
+            assert!(!result.success);
+            assert_eq!(result.error.as_deref(), Some(reason));
+            assert_eq!(events.into_inner(), ["cleanup/running", "done/error"]);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -34,8 +34,11 @@ pub struct RegistryValueBackup {
     pub value_bytes: Vec<u8>,
 }
 
-fn backup_registry_to_json(json_path: &Path) -> Result<(), AppError> {
-    let backups = read_registry_snapshot_values()?;
+fn backup_registry_to_json(
+    json_path: &Path,
+    read_registry: impl FnOnce() -> Result<Vec<RegistryValueBackup>, AppError>,
+) -> Result<(), AppError> {
+    let backups = read_registry()?;
     validate_registry_snapshot(&backups)?;
 
     let serialized = serde_json::to_string_pretty(&backups)
@@ -1954,6 +1957,63 @@ mod settings_json_tests {
     }
 
     #[test]
+    fn auth_sync_commits_only_valid_snapshots_and_preserves_default_mod() {
+        let root = temp_dir("auth_sync");
+        let account = root.join("acount1");
+        let runtime = account.join("runtime");
+        write_valid_runtime_snapshot(&runtime, "CN");
+        write_valid_runtime_snapshot(&root, "CN");
+        std::fs::write(root.join("D2R.exe"), b"test").unwrap();
+        std::fs::write(root.join("Battle.net.exe"), b"test").unwrap();
+        let cfg = GlobalConfig {
+            accounts_dir: root.to_string_lossy().into_owned(),
+            cn_game_path: root.to_string_lossy().into_owned(),
+            cn_battle_net_path: root.join("Battle.net.exe").to_string_lossy().into_owned(),
+            app_data_roaming_bnet_path: root.join("Battle.net").to_string_lossy().into_owned(),
+            ..GlobalConfig::default()
+        };
+        let mut meta = AccountMeta::new("acount1");
+        meta.region = Some("CN".into());
+        meta.auth_mode = Some("bnet".into());
+        meta.mod_args = "-mod default -txt".into();
+        let meta_path = account.join("account.json");
+        let auth_path = runtime.join("unified_auth.json");
+        let original = std::fs::read(&auth_path).unwrap();
+        let original_meta = serde_json::to_vec(&meta).unwrap();
+        std::fs::write(&meta_path, &original_meta).unwrap();
+        let value = |name: &str, value_type| RegistryValueBackup {
+            name: name.into(),
+            value_type,
+            value_bytes: vec![42],
+        };
+        for values in [
+            vec![],
+            vec![value("CN", 99)],
+            vec![value("CN", 3), value("cn", 3)],
+        ] {
+            let error =
+                super::sync_back_to_account_inner(&account, &cfg, None, || Ok(values)).unwrap_err();
+            assert!(error.to_string().contains("UnifiedAuth"), "{error}");
+            assert_eq!(std::fs::read(&auth_path).unwrap(), original);
+            assert_eq!(std::fs::read(&meta_path).unwrap(), original_meta);
+            assert!(!root.join("acount1.tmp").exists());
+        }
+
+        super::sync_back_to_account_inner(&account, &cfg, Some(&meta.mod_args), || {
+            Ok(vec![value("CN", 3)])
+        })
+        .unwrap();
+        let saved: Vec<RegistryValueBackup> =
+            serde_json::from_slice(&std::fs::read(auth_path).unwrap()).unwrap();
+        assert_eq!(saved[0].value_bytes, vec![42]);
+        assert_eq!(
+            super::try_read_mod_args(&runtime.join("Battle.net/Battle.net.config"), "osic"),
+            Some(meta.mod_args)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn valid_runtime_snapshot_is_the_authoritative_initialized_state() {
         let account_dir = temp_dir("runtime_hydrates_meta");
         write_valid_runtime_snapshot(&account_dir.join("runtime"), "Global");
@@ -3116,6 +3176,7 @@ fn stage_account_snapshot(
             &account_pending.staged_root,
             cfg,
             context.installation.edition,
+            read_registry_snapshot_values,
         )?;
         let mut meta = AccountManager::load_meta(&cfg.accounts_dir, account_id)?;
         meta.initialized = true;
@@ -4093,6 +4154,7 @@ fn stage_runtime_snapshot(
     account_dir: &Path,
     cfg: &GlobalConfig,
     edition: ClientEdition,
+    read_registry: impl FnOnce() -> Result<Vec<RegistryValueBackup>, AppError>,
 ) -> Result<PendingRuntimeSnapshot, AppError> {
     let source_bnet = Path::new(&cfg.app_data_roaming_bnet_path);
     let source_config = source_bnet.join("Battle.net.config");
@@ -4123,7 +4185,7 @@ fn stage_runtime_snapshot(
         enforce_single_instance(&staged_bnet_config)?;
 
         let registry_path = staged_root.join("unified_auth.json");
-        backup_registry_to_json(&registry_path).map_err(|error| {
+        backup_registry_to_json(&registry_path, read_registry).map_err(|error| {
             AppError::RegistryError(format!("导出 UnifiedAuth 到暂存快照失败: {error}"))
         })?;
 
@@ -4284,7 +4346,7 @@ pub fn sync_back_to_account(
     account_dir: &std::path::Path,
     cfg: &GlobalConfig,
 ) -> Result<(), AppError> {
-    sync_back_to_account_inner(account_dir, cfg, None)
+    sync_back_to_account_inner(account_dir, cfg, None, read_registry_snapshot_values)
 }
 
 /// 方案启动回写认证快照时，显式保留账号默认 Mod，避免临时启动参数进入账号库。
@@ -4293,13 +4355,19 @@ pub fn sync_back_to_account_preserving_mod(
     cfg: &GlobalConfig,
     default_mod_args: &str,
 ) -> Result<(), AppError> {
-    sync_back_to_account_inner(account_dir, cfg, Some(default_mod_args))
+    sync_back_to_account_inner(
+        account_dir,
+        cfg,
+        Some(default_mod_args),
+        read_registry_snapshot_values,
+    )
 }
 
 fn sync_back_to_account_inner(
     account_dir: &std::path::Path,
     cfg: &GlobalConfig,
     preserved_mod_args: Option<&str>,
+    read_registry: impl FnOnce() -> Result<Vec<RegistryValueBackup>, AppError>,
 ) -> Result<(), AppError> {
     let meta_path = account_dir.join("account.json");
     let mut meta: AccountMeta = serde_json::from_str(&std::fs::read_to_string(&meta_path)?)
@@ -4307,8 +4375,12 @@ fn sync_back_to_account_inner(
     let context = LaunchContext::for_account(cfg, &meta, ContextPurpose::BattleNetOnly)?;
     let pending = stage_account_directory(account_dir)?;
     let build_result = (|| -> Result<(), AppError> {
-        let runtime =
-            stage_runtime_snapshot(&pending.staged_root, cfg, context.installation.edition)?;
+        let runtime = stage_runtime_snapshot(
+            &pending.staged_root,
+            cfg,
+            context.installation.edition,
+            read_registry,
+        )?;
         if let Some(default_mod_args) = preserved_mod_args {
             meta.mod_args = default_mod_args.to_string();
             update_mod_args(
