@@ -10,7 +10,48 @@ import re
 import sys
 from pathlib import Path
 from datetime import datetime, timezone
-from release_platforms import CONFIG, Platform, SourceCommitMismatch, credentials, anonymous_verify, anonymous_json, sha256, windows_file_version, is_hub_version_correction
+from release_platforms import (
+    CONFIG, PENDING_RELEASE_BODY, Platform, SourceCommitMismatch, credentials,
+    anonymous_verify, anonymous_json, sha256, windows_file_version, is_hub_version_correction,
+)
+
+
+class IndexConflict(RuntimeError):
+    """A concurrent publication invalidated the catalog used for this attempt."""
+
+
+def read_index(release, kind):
+    # The exact placeholder allows a first publication to resume after creating
+    # the index release but before it could publish the first verified body.
+    if release is None or release['body'] == PENDING_RELEASE_BODY:
+        return None
+    current = json.loads(release['body'])
+    if (not isinstance(current, dict) or current.get('schema') != 2 or current.get('kind') != kind
+            or type(current.get('revision')) is not int or current['revision'] < 0
+            or not isinstance(current.get('assets'), list)):
+        raise ValueError('Invalid update index')
+    expected = {'hub'} if kind == 'software' else {'LiteHub', 'BoHub', 'NullHub'}
+    ids = [asset['id'] for asset in current['assets']]
+    if len(set(ids)) != len(ids) or set(ids) - {'processor'} != expected:
+        raise ValueError('Invalid update index catalog')
+    for asset in current['assets']:
+        if (not isinstance(asset.get('version'), str) or not asset['version']
+                or type(asset.get('size')) is not int or asset['size'] <= 0
+                or not re.fullmatch(r'[0-9a-fA-F]{64}', asset.get('sha256', ''))
+                or type(asset.get('sequence', 0)) is not int or asset.get('sequence', 0) < 0):
+            raise ValueError('Invalid update index asset identity')
+    return current
+
+
+def check_index(release, baseline, manifest):
+    current = read_index(release, manifest['kind'])
+    if current == manifest:
+        return
+    if current != baseline:
+        raise IndexConflict('Remote index changed during publication; retry with a fresh revision')
+    if current and current['revision'] >= manifest['revision']:
+        raise IndexConflict('Remote index is newer or the same revision differs')
+
 
 def identity(a):
     return {k:a.get(k) for k in ('id','version','size','sha256','game_data_version','profile')}
@@ -30,6 +71,20 @@ def guard_asset(previous, asset):
         correction = previous and asset['id'] == 'hub' and is_hub_version_correction(previous['version'], asset['version'])
         if previous and next_version < version(previous['version']) and not correction:
             raise RuntimeError('Refusing software/processor downgrade')
+
+
+def guard_catalog(baseline, assets):
+    # A compatibility-only update can inherit assets absent from the upload
+    # spec. They must also be safe relative to each mirror's own baseline.
+    if not baseline:
+        return
+    old = {item['id']: item for item in baseline['assets']}
+    for asset in assets:
+        prior = old.get(asset['id'])
+        guard_asset(prior, asset)
+        if prior and asset.get('sequence', 0) < prior.get('sequence', 0):
+            raise RuntimeError('Refusing resource sequence downgrade')
+
 
 def publish(spec, revision, output, config_path, previous=None):
     if hasattr(sys.stdout, 'reconfigure'):
@@ -53,16 +108,23 @@ def publish(spec, revision, output, config_path, previous=None):
         # A wrong source tag is fatal for both mirrors, before uploading anything.
         # Gitee is an asset-only mirror; the source lives in the GitHub repository.
         platforms[0].release(software['release_tag'], create=False, source_commit=source)
-    # Read the current pointers before any upload, even when --previous is omitted.
+    # An unavailable mirror cannot be treated as an empty catalog, even if it
+    # recovers midway through this run. A later retry will read its own baseline.
+    baselines = {}
     for platform in platforms:
         try:
-            release = platform.release(tag, create=False)
-            current = json.loads(release['body']) if release else None
-        except Exception: current = None
-        if current and current.get('schema') == 2:
+            current = read_index(platform.release(tag, create=False), kind)
+        except Exception as error:
+            problems.append(f'{platform.name}: index preflight: {type(error).__name__}: {error}')
+            continue
+        baselines[platform.name] = current
+        if current:
             if previous and current['revision'] == previous['revision'] and current != previous:
                 raise RuntimeError('The two platform indices disagree at the same revision')
             if not previous or current['revision'] > previous['revision']: previous = current
+    platforms = [platform for platform in platforms if platform.name in baselines]
+    if not platforms:
+        raise RuntimeError('No readable update index: ' + '; '.join(problems))
     manifest = copy.deepcopy(previous or {})
     manifest.update({k:v for k,v in spec.items() if k not in ('assets', 'skip_unchanged')})
     manifest.update(schema=2, kind=kind, revision=revision)
@@ -76,13 +138,19 @@ def publish(spec, revision, output, config_path, previous=None):
         asset = {k:v for k,v in definition.items() if k not in ('file','release_tag')}
         path = Path(definition['file']); asset.update(size=path.stat().st_size, sha256=sha256(path), mirrors=[])
         old = next((a for a in manifest['assets'] if a['id'] == asset['id']), None)
+        guard_asset(old, asset)
+        # A later revision on one mirror (or --previous) must not undo a
+        # higher software version or immutable identity on the other mirror.
+        for current in baselines.values():
+            if current and current is not previous:
+                prior = next((a for a in current['assets'] if a['id'] == asset['id']), None)
+                guard_asset(prior, asset)
         if (spec.get('skip_unchanged') and old and
                 all(old.get(k) == asset.get(k) for k in ('size','sha256','game_data_version','profile')) and
                 (asset['id'] in ('LiteHub','BoHub','NullHub') or old['version'] == asset['version']) and
                 {m['platform'] for m in old.get('mirrors',[])} == {'github','gitee'}):
             print(f"{asset['id']}: unchanged; retaining published version {old['version']}",flush=True)
             continue
-        guard_asset(old, asset)
         if asset['size'] <= 0: raise RuntimeError('Cannot publish an empty artifact')
         if asset['id']=='hub' and windows_file_version(path)!=asset['version']:
             raise RuntimeError('Installer embedded version differs from the declared version')
@@ -129,6 +197,8 @@ def publish(spec, revision, output, config_path, previous=None):
         if not asset['mirrors']: raise RuntimeError(f"No verified download for {asset['id']}; indices unchanged")
         asset['url'] = next((m['url'] for m in asset['mirrors'] if m['platform']=='github'),asset['mirrors'][0]['url'])
         manifest['assets'] = [a for a in manifest['assets'] if a['id'] != asset['id']] + [asset]
+    for baseline in baselines.values():
+        guard_catalog(baseline, manifest['assets'])
     output.mkdir(parents=True,exist_ok=True)
     snapshot = output / f'{kind}-v2-{revision}.json'
     body = json.dumps(manifest,ensure_ascii=False,indent=2)+'\n'
@@ -137,24 +207,40 @@ def publish(spec, revision, output, config_path, previous=None):
     snapshot.write_text(body,encoding='utf-8')
     # Two independent pointers, both written only after all assets in this manifest
     # are verified. A failed mirror is not advertised as a usable source.
-    published = []
+    staged = []
     for p in platforms:
         if any(not any(m['platform'] == p.name for m in a['mirrors']) for a in manifest['assets']):
             problems.append(f'{p.name}: mirror incomplete; index not advanced'); continue
         try:
-            index = p.release(tag)
-            try: current = json.loads(index.get('body',''))
-            except ValueError: current = {}
-            if current.get('revision',0) > revision: raise RuntimeError('Remote index is newer; refusing downgrade')
-            if current.get('revision') == revision and current != manifest: raise RuntimeError('Same revision differs')
+            baseline = baselines[p.name]
+            index = p.release(tag, create=baseline is None)
+            check_index(index, baseline, manifest)
             existing = next((a for a in p.assets(index) if a['name'] == snapshot.name), None)
             attached = existing or p.upload(index,snapshot)
             anonymous_verify(attached['browser_download_url'],snapshot.stat().st_size,sha256(snapshot))
+            staged.append((p, index['id']))
+        except IndexConflict as e:
+            problems.append(f'{p.name}: index: {e}')
+            staged.clear()
+            break
+        except Exception as e: problems.append(f'{p.name}: index: {e}')
+    published = []
+    for p, release_id in staged:
+        try:
+            # Verification can take minutes. Re-read the pointer immediately
+            # before PATCH and reject even a changed body with a lower revision.
+            index = p.release(tag, create=False)
+            if index is None or index['id'] != release_id:
+                raise IndexConflict('Remote index release was removed or replaced')
+            check_index(index, baselines[p.name], manifest)
             p.publish_body(index,body)
             # Index itself must be anonymously readable as well as the binaries.
             r=anonymous_json(p.base+'/releases/tags/'+tag)
             if json.loads(r['body']) != manifest: raise RuntimeError('Anonymous index differs after publication')
             published.append(p.name); print(p.name+': index committed and anonymously verified',flush=True)
+        except IndexConflict as e:
+            problems.append(f'{p.name}: index: {e}')
+            break
         except Exception as e: problems.append(f'{p.name}: index: {e}')
     (output/'publish-report.json').write_text(json.dumps({'published':published,'problems':problems},ensure_ascii=False,indent=2),encoding='utf-8')
     if not published: raise RuntimeError('No index was published: '+ '; '.join(problems))

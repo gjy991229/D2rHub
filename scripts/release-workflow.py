@@ -195,16 +195,26 @@ def package_mod(root, name, target):
             or (not enhanced and report.get('mode') != 'bundled_rebuild')
             or report.get('verified_output_integrity') is not True):
         raise RuntimeError(f'{name} 的生成来源或方案不符。')
+    # Keep these three accepted spellings in sync with lightweight_mod::metadata.
+    legacy = f'-mod {name}' + (' -txt' if PROFILES[name] == 'main' else '')
+    if report.get('launch_arguments') not in (
+            f'-mod {name} -txt -assettestmode 1', legacy, f'{legacy} -assettestmode 1'):
+        raise RuntimeError(f'{name} 的启动参数与客户端支持的方案不符。')
     data_version = (root / f'{name}.mpq/data/global/dataversionbuild.txt').read_text(encoding='utf-8-sig').strip()
     if not data_version.isdigit() or str(report.get('game_data_version')) != data_version:
         raise RuntimeError(f'{name} 的实际游戏数据版本与生成记录不符。')
-    if not (root / f'{name}.mpq/modinfo.json').is_file():
+    modinfo = root / f'{name}.mpq/modinfo.json'
+    if not modinfo.is_file():
         raise RuntimeError(f'{name} 缺少 modinfo.json。')
+    if modinfo.stat().st_size > 64 * 1024:
+        raise RuntimeError(f'{name} 的 modinfo.json 超过客户端大小限制。')
+    info = json.loads(modinfo.read_text(encoding='utf-8'))
+    if not isinstance(info, dict) or info.get('name') != name:
+        raise RuntimeError(f'{name} 的 modinfo.json 名称不符。')
     if enhanced:
         metadata = read_json(root / 'mod-version.json')
         if (metadata.get('mod_name') != name or metadata.get('mod_version') != report.get('mod_version')
-                or str(metadata.get('game_data_version')) != data_version
-                or read_json(root / f'{name}.mpq/modinfo.json').get('name') != name):
+                or str(metadata.get('game_data_version')) != data_version):
             raise RuntimeError(f'{name} 的成品版本或名称不符。')
         recorded = report.get('files')
         if not isinstance(recorded, dict) or not recorded:
@@ -224,6 +234,9 @@ def package_mod(root, name, target):
                 raise RuntimeError(f'{name} 的成品文件摘要不符：{relative}')
     else:
         report['mod_directory'] = name
+    packaged_report = json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2).encode('utf-8')
+    if len(packaged_report) > 32 * 1024 * 1024:
+        raise RuntimeError(f'{name} 的成品来源清单超过客户端大小限制。')
     # Strip machine paths and runtime-generated caches. Fixed ZIP timestamps and
     # permissions make the same source bytes produce the same artifact.
     hashes = {}
@@ -235,8 +248,7 @@ def package_mod(root, name, target):
             if (relative.startswith(f'{name}.mpq/data/global/excel/')
                     and file.suffix.lower() == '.bin' and file.with_suffix('.txt').is_file()):
                 continue
-            data = (json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2).encode('utf-8')
-                    if relative == report_name else file.read_bytes())
+            data = packaged_report if relative == report_name else file.read_bytes()
             hashes[relative] = hashlib.sha256(data).hexdigest()
             info = zipfile.ZipInfo(f'{name}/{relative}', date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED

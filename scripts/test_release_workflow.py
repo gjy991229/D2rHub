@@ -24,11 +24,12 @@ class WorkflowTests(unittest.TestCase):
         (excel / 'skills.txt').write_text('original', encoding='utf-8')
         (excel / 'skills.bin').write_bytes(b'game cache')
         (excel / 'standalone.bin').write_bytes(b'keep')
-        (self.mod / 'LiteHub.mpq/modinfo.json').write_text('{}')
+        workflow.write_json(self.mod / 'LiteHub.mpq/modinfo.json', {'name': 'LiteHub'})
         (self.mod / 'LiteHub.mpq/data/global/dataversionbuild.txt').write_text('93854')
         workflow.write_json(self.mod / 'generation-manifest.json', {
             'mod_name': 'LiteHub', 'profile': 'main', 'producer': 'd2r-native-bundled-generator',
             'mode': 'bundled_rebuild', 'verified_output_integrity': True,
+            'launch_arguments': '-mod LiteHub -txt',
             'mod_directory': 'C:/private/path', 'game_data_version': '93854',
         })
 
@@ -66,17 +67,62 @@ class WorkflowTests(unittest.TestCase):
 
     def enhanced_mod(self):
         (self.mod / 'generation-manifest.json').unlink()
-        workflow.write_json(self.mod / 'LiteHub.mpq/modinfo.json', {'name': 'LiteHub'})
         metadata = {'mod_name': 'LiteHub', 'mod_version': '2026.09.28.3', 'game_data_version': '93854'}
         workflow.write_json(self.mod / 'mod-version.json', metadata)
         mpq = self.mod / 'LiteHub.mpq'
         workflow.write_json(self.mod / 'enhancement-manifest.json', {
             **metadata, 'producer': 'd2rhub-local-mod-builder', 'profile': 'main',
+            'launch_arguments': '-mod LiteHub -txt -assettestmode 1',
             'verified_output_integrity': True, 'runtime_verified': False,
             'files': {file.relative_to(mpq).as_posix(): {
                 'bytes': file.stat().st_size, 'sha256': workflow.digest(file)}
                 for file in mpq.rglob('*') if file.is_file() and file.name != 'skills.bin'},
         })
+
+    def test_packaging_both_manifest_types_requires_client_identity(self):
+        target = self.root / 'bad.zip'
+        info = self.mod / 'LiteHub.mpq/modinfo.json'
+        for kind in ('generation', 'enhancement'):
+            if kind == 'enhancement':
+                self.enhanced_mod()
+            manifest = self.mod / f'{kind}-manifest.json'
+            report = workflow.read_json(manifest)
+            for arguments in (None, '-mod LiteHub', '-mod BoHub -txt', '-mod LiteHub -txt -foo'):
+                with self.subTest(kind=kind, arguments=arguments):
+                    invalid = dict(report, launch_arguments=arguments)
+                    if arguments is None:
+                        del invalid['launch_arguments']
+                    workflow.write_json(manifest, invalid)
+                    with self.assertRaisesRegex(RuntimeError, '启动参数'):
+                        workflow.package_mod(self.mod, 'LiteHub', target)
+                    self.assertFalse(target.exists())
+            workflow.write_json(manifest, report)
+            for invalid in ({}, {'name': 'BoHub'}, {'name': 'LiteHub', 'padding': 'a' * 65536}):
+                with self.subTest(kind=kind, name=invalid.get('name')):
+                    workflow.write_json(info, invalid)
+                    with self.assertRaisesRegex(RuntimeError, 'modinfo.json'):
+                        workflow.package_mod(self.mod, 'LiteHub', target)
+                    self.assertFalse(target.exists())
+            workflow.write_json(info, {'name': 'LiteHub'})
+
+    def test_filler_and_min_packaging_supports_legacy_and_current_arguments(self):
+        for name in ('BoHub', 'NullHub'):
+            root = self.root / name
+            shutil.copytree(self.mod / 'LiteHub.mpq', root / f'{name}.mpq')
+            workflow.write_json(root / f'{name}.mpq/modinfo.json', {'name': name})
+            report = workflow.read_json(self.mod / 'generation-manifest.json')
+            report.update(mod_name=name, profile=workflow.PROFILES[name])
+            for index, suffix in enumerate(('', ' -assettestmode 1', ' -txt -assettestmode 1', ' -txt')):
+                with self.subTest(name=name, suffix=suffix):
+                    report['launch_arguments'] = f'-mod {name}{suffix}'
+                    workflow.write_json(root / 'generation-manifest.json', report)
+                    path = self.root / f'{name}-{index}.zip'
+                    if suffix == ' -txt':
+                        with self.assertRaisesRegex(RuntimeError, '启动参数'):
+                            workflow.package_mod(root, name, path)
+                    else:
+                        workflow.package_mod(root, name, path)
+                        self.assertTrue(path.is_file())
 
     def test_enhanced_product_is_verified_and_preserves_runtime_status(self):
         self.enhanced_mod()
@@ -324,6 +370,13 @@ class WorkflowTests(unittest.TestCase):
                 patch('release_platforms.windows_file_version', return_value='1.0.0'):
             folder = workflow.prepare('software', cfg)
         return folder, command.call_args_list
+
+    def test_hub_release_includes_both_launch_regression_suites(self):
+        # The launch regressions run inside the full suites. Do not let a policy
+        # change silently narrow the filters or skip one of the two suites.
+        checks = workflow.quality_commands('hub')
+        self.assertIn(('frontend-check', ('npm', 'run', 'check'), '.'), checks)
+        self.assertIn(('rust-tests', ('cargo', 'test', '--locked'), 'src-tauri'), checks)
 
     def test_software_snapshot_passes_every_gate_before_packaging_and_records_its_sha(self):
         folder, commands = self.prepare_mock_software()

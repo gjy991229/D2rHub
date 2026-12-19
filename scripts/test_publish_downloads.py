@@ -15,7 +15,7 @@ class FakePlatform:
     def release(self,tag,create=True,source_commit=None):
         if self.name=='gitee' and self.fail_gitee:raise RuntimeError('mirror offline')
         store=self.stores[self.name]
-        if tag not in store and create:store[tag]={'id':tag,'tag_name':tag,'name':tag,'body':'pending','files':{}}
+        if tag not in store and create:store[tag]={'id':tag,'tag_name':tag,'name':tag,'body':publisher.PENDING_RELEASE_BODY,'files':{}}
         return store.get(tag)
     def assets(self,release):return list(release['files'].values())
     def upload(self,release,path):
@@ -51,6 +51,73 @@ class PublishingTests(unittest.TestCase):
         FakePlatform.fail_gitee=False;second=self.publish(2)
         self.assertEqual(len(second['assets'][0]['mirrors']),2)
         self.assertEqual(sum(name==self.file.name for _,name in FakePlatform.uploads),2)
+    def test_timeout_on_both_preflight_reads_never_permits_a_downgrade(self):
+        self.publish(1)
+        self.spec['assets'][0].update(version='0.9.9', release_tag='v0.9.9')
+        publisher.windows_file_version.return_value = '0.9.9'
+        before = copy.deepcopy(FakePlatform.stores)
+        seen = set()
+        release = FakePlatform.release
+        def timeout_once(platform, tag, create=True, source_commit=None):
+            if tag == 'hub-update-index-v2' and platform.name not in seen:
+                seen.add(platform.name)
+                raise TimeoutError('transient')
+            return release(platform, tag, create, source_commit)
+        with patch.object(FakePlatform, 'release', timeout_once):
+            with self.assertRaisesRegex(RuntimeError, 'No readable update index'):
+                self.publish(2)
+        self.assertEqual(seen, {'github', 'gitee'})
+        self.assertEqual(FakePlatform.stores, before)
+
+    def test_invalid_index_is_skipped_and_other_mirror_can_still_publish(self):
+        self.publish(1)
+        tag = 'hub-update-index-v2'
+        bad = FakePlatform.stores['gitee'][tag]
+        for revision, body in enumerate(('broken', '{}', 'null',
+                                        '{"schema":2,"kind":"software","revision":1,"assets":[]}',
+                                        '{"schema":2,"kind":"software","revision":1,"assets":[{"id":"hub"}]}'), 2):
+            with self.subTest(body=body):
+                bad['body'] = body
+                before = copy.deepcopy(FakePlatform.stores['gitee'])
+                manifest = self.publish(revision)
+                self.assertEqual([m['platform'] for m in manifest['assets'][0]['mirrors']], ['github'])
+                self.assertEqual(FakePlatform.stores['gitee'], before)
+                report = json.loads((self.root / 'out/publish-report.json').read_bytes())
+                self.assertEqual(report['published'], ['github'])
+                self.assertIn('gitee: index preflight', report['problems'][0])
+
+    def test_pending_index_created_by_interrupted_first_publish_can_resume(self):
+        tag = 'hub-update-index-v2'
+        FakePlatform('github', 'a/b', '').release(tag)
+        first = self.publish(1)
+        self.assertEqual(json.loads(FakePlatform.stores['github'][tag]['body']), first)
+
+    def test_concurrent_update_during_snapshot_verification_is_preserved(self):
+        initial = self.publish(1)
+        tag = 'hub-update-index-v2'
+        concurrent = copy.deepcopy(initial)
+        concurrent['revision'] = 2
+        concurrent['assets'][0]['version'] = '2.0.0'
+        def update_during_verification(url, size, digest):
+            if url.endswith('/software-v2-3.json'):
+                FakePlatform.stores['github'][tag]['body'] = json.dumps(concurrent)
+        publisher.anonymous_verify.side_effect = update_during_verification
+        with self.assertRaisesRegex(RuntimeError, 'changed during publication'):
+            self.publish(3)
+        self.assertEqual(json.loads(FakePlatform.stores['github'][tag]['body']), concurrent)
+        self.assertEqual(json.loads(FakePlatform.stores['gitee'][tag]['body']), initial)
+
+    def test_older_revision_on_one_mirror_still_protects_a_higher_hub_version(self):
+        initial = self.publish(1)
+        tag = 'hub-update-index-v2'
+        initial['revision'] = 0
+        initial['assets'][0]['version'] = '2.0.0'
+        FakePlatform.stores['gitee'][tag]['body'] = json.dumps(initial)
+        before = copy.deepcopy(FakePlatform.stores)
+        with self.assertRaisesRegex(RuntimeError, 'downgrade'):
+            self.publish(2)
+        self.assertEqual(FakePlatform.stores, before)
+
     def test_older_revision_cannot_advance_either_pointer(self):
         self.publish(5)
         with self.assertRaises(RuntimeError):self.publish(4)
@@ -109,5 +176,23 @@ class PublishingTests(unittest.TestCase):
         self.assertTrue(all(name=='resources-v2-2.json' for _,name in FakePlatform.uploads[len(before):]))
         for platform in ('github','gitee'):
             self.assertEqual(json.loads(FakePlatform.stores[platform]['mod-update-index-v2']['body']),updated)
+
+    def test_compatibility_only_update_cannot_rewind_another_mirrors_assets(self):
+        self.spec = {'kind': 'resources', 'assets': [
+            {'id': name, 'version': '1.0.0', 'file': str(self.file), 'release_tag': 'resources-1'}
+            for name in ('LiteHub', 'BoHub', 'NullHub')]}
+        initial = self.publish(2)
+        self.spec = {'kind': 'resources', 'assets': []}
+        for change, message in [({'sequence': 10}, 'sequence downgrade'),
+                                ({'sha256': '0' * 64}, 'different content')]:
+            with self.subTest(change=change):
+                previous = copy.deepcopy(initial)
+                previous['revision'] = 1
+                previous['assets'][0].update(change)
+                FakePlatform.stores['gitee']['mod-update-index-v2']['body'] = json.dumps(previous)
+                before = copy.deepcopy(FakePlatform.stores)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.publish(3)
+                self.assertEqual(FakePlatform.stores, before)
 
 if __name__=='__main__':unittest.main()

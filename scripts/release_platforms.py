@@ -9,6 +9,7 @@ import subprocess
 import requests
 
 CONFIG = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'D2RHub-Publisher' / 'config.json'
+PENDING_RELEASE_BODY = 'D2RHub public download assets. Availability is controlled by the verified update manifests.'
 
 
 class SourceCommitMismatch(RuntimeError):
@@ -77,13 +78,17 @@ class Platform:
             if payload is not None: args+=['--input','-']
             result=subprocess.run(args,input=json.dumps(payload) if payload is not None else None,text=True,capture_output=True,encoding='utf-8')
             if result.returncode:
-                if missing and '404' in result.stderr: return None
+                if missing and re.search(r'\bHTTP 404\b', result.stderr): return None
                 raise RuntimeError(f'github: {method} {suffix}: API request failed')
-            return json.loads(result.stdout) if result.stdout.strip() else None
-        r = self.session.request(method, self.base + suffix, timeout=(15, 300), **kwargs)
-        if missing and r.status_code == 404: return None
-        if not r.ok: raise RuntimeError(f'{self.name}: {method} {suffix}: HTTP {r.status_code}')
-        return r.json() if r.content else None
+            data = json.loads(result.stdout) if result.stdout.strip() else None
+        else:
+            r = self.session.request(method, self.base + suffix, timeout=(15, 300), **kwargs)
+            if missing and r.status_code == 404: return None
+            if not r.ok: raise RuntimeError(f'{self.name}: {method} {suffix}: HTTP {r.status_code}')
+            data = r.json() if r.content else None
+        if missing and data is None:
+            raise RuntimeError(f'{self.name}: {method} {suffix}: empty API response')
+        return data
 
     def release(self, tag, create=True, source_commit=None):
         tagged = None
@@ -105,7 +110,7 @@ class Platform:
         if r is not None and source_commit is not None and tagged is None:
             raise SourceCommitMismatch('Existing software release has no verifiable source tag')
         if r is None and create:
-            body = 'D2RHub public download assets. Availability is controlled by the verified update manifests.'
+            body = PENDING_RELEASE_BODY
             if source_commit:
                 body += f'\n\nSource commit: {source_commit}'
             data = dict(tag_name=tag, name=tag, body=body, target_commitish=source_commit or 'main', prerelease=True)
