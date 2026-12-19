@@ -71,5 +71,13 @@
   {"id":"leaf-aura","name":"花园·绿意光环","en":"Garden leaf aura","slot":"aura","tags":["aura","garden"],"source":"random","weight":15,"cost":12,"back":true},
   {"id":"arcane-aura","name":"法师·奥术光环","en":"Sorceress arcane aura","slot":"aura","tags":["aura","sorceress"],"source":"random","weight":6,"cost":24,"back":true},
   {"id":"ember-aura","name":"工坊·炉火光环","en":"Workshop ember aura","slot":"aura","tags":["aura","workshop"],"source":"random","weight":15,"cost":12,"back":true},
-  {"id":"rainbow-aura","name":"六十日重逢·虹彩光环","en":"Sixty-day reunion rainbow aura","slot":"aura","tags":["aura","festival","journey"],"source":"achievement","weight":0,"cost":0,"metric":"days","target":60,"bonus_fragments":24,"back":true}
+  {"id":"rainbow-aura","name":"六十日重逢·虹彩光环","en":"Sixty-day reunion rainbow aura","slot":"aura","tags":["aura","festival","journey"],"source":"achievement","weight":0,"cost":0,"metric":"days","target":60,"bonus_fragments":24,"back":true},
+  {"id":"santa-hat","name":"圣诞·冬青绒帽","en":"Christmas holly hat","slot":"head","set":"christmas","tags":["christmas"],"source":"starter","weight":0,"cost":0},
+  {"id":"jingle-scarf","name":"圣诞·铃铛围巾","en":"Christmas jingle scarf","slot":"neck","set":"christmas","tags":["christmas"],"source":"starter","weight":0,"cost":0},
+  {"id":"tree-lights","name":"圣诞·彩灯光环","en":"Christmas lights aura","slot":"aura","set":"christmas","tags":["christmas"],"source":"starter","weight":0,"cost":0,"back":true},
+  {"id":"ribbon-gift","name":"圣诞·缎带礼盒","en":"Christmas present","slot":"companion","set":"christmas","tags":["christmas"],"source":"starter","weight":0,"cost":0,"motion":"pulse"},
+  {"id":"midnight-hat","name":"元旦·星夜礼帽","en":"New Year's top hat","slot":"head","set":"new-year","tags":["new-year"],"source":"starter","weight":0,"cost":0},
+  {"id":"gold-star-bow","name":"元旦·金星领结","en":"New Year's star bow","slot":"neck","set":"new-year","tags":["new-year"],"source":"starter","weight":0,"cost":0},
+  {"id":"fireworks-aura","name":"元旦·烟花光环","en":"New Year's fireworks aura","slot":"aura","set":"new-year","tags":["new-year"],"source":"starter","weight":0,"cost":0,"back":true},
+  {"id":"midnight-clock","name":"元旦·零点小钟","en":"New Year's midnight clock","slot":"companion","set":"new-year","tags":["new-year"],"source":"starter","weight":0,"cost":0,"motion":"pulse"}
 ]

@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 pub struct Item {
     pub id: String,
     pub slot: String,
+    pub set: Option<String>,
     pub source: String,
     pub weight: u32,
     pub cost: u32,
@@ -40,22 +41,21 @@ pub struct Wardrobe {
     pub tone: String,
 }
 impl Wardrobe {
-    pub fn from_legacy(skin: &str, unlocked: &[String]) -> Self {
-        let mut owned: Vec<String> = catalog()
-            .iter()
-            .filter(|i| i.source == "starter")
-            .map(|i| i.id.clone())
-            .collect();
-        let mut equipped = Outfit::new();
-        if skin == "mage" || unlocked.iter().any(|s| s == "mage") {
-            owned.push("circlet".into());
-            if skin == "mage" {
-                equipped.insert("head".into(), "circlet".into());
+    /// Backfill catalog gifts in existing saves without granting duplicate fragments.
+    pub fn ensure_starters(&mut self) -> bool {
+        let before = self.owned.len();
+        for item in catalog().iter().filter(|item| item.source == "starter") {
+            if !self.owned.contains(&item.id) {
+                self.owned.push(item.id.clone());
             }
         }
-        Self {
-            owned,
-            equipped,
+        self.owned.len() != before
+    }
+
+    pub fn from_legacy(skin: &str, unlocked: &[String]) -> Self {
+        let mut wardrobe = Self {
+            owned: Vec::new(),
+            equipped: Outfit::new(),
             presets: vec![Outfit::new(); 3],
             seconds: 0,
             inputs: 0,
@@ -66,7 +66,15 @@ impl Wardrobe {
             misses: 0,
             fragments: 0,
             tone: "mixed".into(),
+        };
+        wardrobe.ensure_starters();
+        if skin == "mage" || unlocked.iter().any(|s| s == "mage") {
+            wardrobe.owned.push("circlet".into());
+            if skin == "mage" {
+                wardrobe.equipped.insert("head".into(), "circlet".into());
+            }
         }
+        wardrobe
     }
     fn grant(&mut self, id: &str, achievement: bool) -> Reward {
         let duplicate = self.owned.iter().any(|owned| owned == id);
@@ -190,6 +198,20 @@ impl Wardrobe {
                 }
                 self.equipped.insert(item.slot.clone(), id);
             }
+            Action::EquipSet { set } => {
+                // Resolve the entire set from the shared catalog before changing any slot.
+                let mut outfit = Outfit::new();
+                for item in catalog().iter().filter(|i| i.set.as_ref() == Some(&set)) {
+                    if !self.owned.contains(&item.id) {
+                        return Err("尚未集齐该套装".into());
+                    }
+                    outfit.insert(item.slot.clone(), item.id.clone());
+                }
+                if outfit.is_empty() {
+                    return Err("套装不存在".into());
+                }
+                self.equipped.extend(outfit);
+            }
             Action::Unequip { slot } => {
                 self.equipped.remove(&slot);
             }
@@ -236,6 +258,7 @@ pub struct Reward {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     Equip { id: String },
+    EquipSet { set: String },
     Unequip { slot: String },
     Clear,
     Redeem { id: String },
@@ -247,6 +270,64 @@ pub enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holiday_gifts_reach_existing_wardrobes_once_and_preserve_outfits() {
+        let mut w = Wardrobe::from_legacy("mage", &[]);
+        w.owned = vec!["cloth-cap", "red-scarf", "bell", "circlet"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        w.fragments = 7;
+        w.apply(Action::SavePreset { index: 0 }).unwrap();
+        let original = w.equipped.clone();
+        assert!(w.ensure_starters());
+        let mut fresh = Wardrobe::from_legacy("mage", &[]);
+        fresh.owned.sort();
+        w.owned.sort();
+        assert_eq!(w.owned, fresh.owned);
+        assert_eq!(w.equipped, original);
+        let mut restored: Wardrobe =
+            serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+        assert!(!restored.ensure_starters());
+        assert_eq!(restored.fragments, 7);
+        assert_eq!(restored.presets[0], original);
+    }
+
+    #[test]
+    fn holiday_sets_apply_atomically_and_keep_unrelated_slots_and_presets() {
+        let mut w = Wardrobe::from_legacy("mage", &[]);
+        w.fragments = 12;
+        w.apply(Action::Redeem {
+            id: "glasses".into(),
+        })
+        .unwrap();
+        w.apply(Action::Equip {
+            id: "glasses".into(),
+        })
+        .unwrap();
+        w.apply(Action::SavePreset { index: 0 }).unwrap();
+        for set in ["christmas", "new-year"] {
+            let action =
+                serde_json::from_value(serde_json::json!({"kind":"equip_set","set":set})).unwrap();
+            w.apply(action).unwrap();
+            assert_eq!(w.equipped.len(), 5);
+            assert_eq!(w.equipped["face"], "glasses");
+            for item in catalog().iter().filter(|i| i.set.as_deref() == Some(set)) {
+                assert_eq!(w.equipped[&item.slot], item.id);
+                assert_eq!((item.weight, item.cost), (0, 0));
+            }
+        }
+        let before = w.equipped.clone();
+        w.owned.retain(|id| id != "ribbon-gift");
+        for set in ["unknown", "christmas"] {
+            assert!(w.apply(Action::EquipSet { set: set.into() }).is_err());
+            assert_eq!(w.equipped, before);
+        }
+        w.apply(Action::LoadPreset { index: 0 }).unwrap();
+        assert_eq!(w.equipped["head"], "circlet");
+        assert_eq!(w.equipped.len(), 2);
+    }
 
     #[test]
     fn old_saves_default_to_zero_inputs_without_losing_progress() {

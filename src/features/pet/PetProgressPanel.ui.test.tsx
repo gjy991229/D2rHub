@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PetPanel } from "../settings/panels/PetPanel";
 import { PetProgressPanel } from "./PetProgressPanel";
 import { achievementProgress } from "./progress";
-import { PET_ITEM_BY_ID, PET_ITEMS } from "./catalog";
+import { PET_HOLIDAY_SETS, PET_ITEM_BY_ID, PET_ITEMS } from "./catalog";
+import { changeWardrobe } from "./wardrobeStore";
 import { CHATTER_LINES, PET_EVENT_LINES } from "./chatterData";
 import { PetAccessory } from "./PetAccessory";
 import { PetAvatar } from "./PetAvatar";
@@ -30,6 +31,29 @@ vi.mock("./wardrobeStore", () => ({
 afterEach(() => { cleanup(); state.value.error = null; });
 
 describe("pet achievement journal", () => {
+  it.each(PET_HOLIDAY_SETS)("previews $id without writing, then equips the set in one action", async set => {
+    const wardrobe = state.value.snapshot.wardrobe;
+    const owned = wardrobe.owned;
+    const english = set.id === "new-year";
+    const name = english ? set.en : set.name;
+    try {
+      wardrobe.owned = [...owned, ...set.items.map(item => item.id)];
+      vi.mocked(changeWardrobe).mockClear();
+      render(<PetWardrobePanel english={english} />);
+      fireEvent.click(screen.getByRole("button", { name: `${english ? "Preview" : "试穿"} ${name}` }));
+      const preview = screen.getAllByRole("img")[0];
+      expect(preview.querySelector('[data-pet-slot="aura"]')).toBeTruthy();
+      expect(preview.querySelector("svg > g")!.children).toHaveLength(set.items.length + 1);
+      expect(changeWardrobe).not.toHaveBeenCalled();
+      expect(wardrobe.equipped).toEqual({});
+      fireEvent.click(screen.getByRole("button", { name: `${english ? "Wear" : "穿上"} ${name}` }));
+      await screen.findByText(english ? "Current outfit" : "当前搭配");
+      expect(changeWardrobe).toHaveBeenCalledExactlyOnceWith({ kind: "equip_set", set: set.id });
+    } finally {
+      wardrobe.owned = owned;
+    }
+  });
+
   it("renders every catalog reward in all poses and provides both chatter tones", () => {
     expect(new Set(PET_ITEMS.map(item => item.id)).size).toBe(PET_ITEMS.length);
     for (const item of PET_ITEMS) {

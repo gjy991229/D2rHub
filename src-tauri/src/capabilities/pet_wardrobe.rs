@@ -132,6 +132,7 @@ pub(crate) fn transact(
     }
     let runtime = runtime.as_mut().ok_or("桌宠存储不可用")?;
     let mut next = runtime.snapshot.wardrobe.clone();
+    let added_gifts = next.ensure_starters();
     let activity = if settle {
         pet_activity::snapshot()
     } else {
@@ -141,7 +142,7 @@ pub(crate) fn transact(
     for (day, seconds) in &activity {
         rewards.extend(next.advance_activity(seconds.seconds, seconds.inputs, day, random_below));
     }
-    let mut changed = !activity.is_empty() || action.is_some();
+    let mut changed = added_gifts || !activity.is_empty() || action.is_some();
     if let Some(action) = action {
         next.apply(action)?;
     }
