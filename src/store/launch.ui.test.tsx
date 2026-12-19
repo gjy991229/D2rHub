@@ -6,7 +6,9 @@ const mocks = vi.hoisted(() => ({
   invokeCommand: vi.fn(),
   emitEvent: vi.fn(),
   showToast: vi.fn(),
+  flushAccountQuickSettings: vi.fn(),
 }));
+vi.mock("../hooks/useAccountQuickSettings", () => ({ flushAccountQuickSettings: mocks.flushAccountQuickSettings }));
 vi.mock("../platform/tauri", () => ({
   invokeCommand: mocks.invokeCommand,
   emitEvent: mocks.emitEvent,
@@ -24,7 +26,7 @@ const failed: LaunchResult = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useLaunch.setState({ launching: false, results: [], error: null, progress: {} });
+  useLaunch.setState({ launching: false, results: [], error: null, progress: {}, logs: [] });
 });
 
 for (const mode of ["accounts", "scheme"] as const) {
@@ -76,4 +78,87 @@ it("only cancels a backend task after an explicit cancellation", async () => {
   expect(mocks.invokeCommand).not.toHaveBeenCalled();
   await useLaunch.getState().cancelLaunch();
   expect(mocks.invokeCommand).toHaveBeenCalledExactlyOnceWith("cancel_launch");
+});
+
+it.each(["accounts", "saved", "scheme"])("cancels a %s launch while quick settings are saving", async mode => {
+  let finishSave!: () => void;
+  mocks.flushAccountQuickSettings.mockReturnValueOnce(new Promise<void>(resolve => { finishSave = resolve; }));
+  const state = useLaunch.getState();
+  const launch = mode === "accounts" ? state.startLaunch(["one"])
+    : mode === "saved" ? state.startSavedScheme("group", 1, ["one"])
+    : state.startSchemeLaunch([{ account_id: "one", overrides: { mod_args: "", position_preset_id: null } }]);
+  expect(mocks.flushAccountQuickSettings).toHaveBeenCalledWith(["one"]);
+  expect(useLaunch.getState().launching).toBe(true);
+  await state.cancelLaunch();
+  finishSave();
+  await launch;
+  expect(mocks.invokeCommand).not.toHaveBeenCalled();
+  expect(useLaunch.getState().launching).toBe(false);
+  expect(mocks.emitEvent).toHaveBeenCalledExactlyOnceWith("launch-ended", { success: false });
+  expect(mocks.showToast).not.toHaveBeenCalled();
+
+  mocks.invokeCommand.mockResolvedValueOnce([confirmed]);
+  await state.startLaunch(["one"]);
+  expect(mocks.invokeCommand).toHaveBeenCalledExactlyOnceWith("launch_accounts", { accountIds: ["one"] });
+  expect(mocks.emitEvent).toHaveBeenLastCalledWith("launch-ended", { success: true });
+});
+
+it("delegates cancellation after dispatch and waits for the backend result", async () => {
+  let finishLaunch!: (results: LaunchResult[]) => void;
+  mocks.invokeCommand.mockReturnValueOnce(new Promise<LaunchResult[]>(resolve => { finishLaunch = resolve; }))
+    .mockResolvedValueOnce(undefined);
+  const state = useLaunch.getState();
+  const launch = state.startLaunch(["one"]);
+  await Promise.resolve();
+  expect(mocks.invokeCommand).toHaveBeenCalledExactlyOnceWith("launch_accounts", { accountIds: ["one"] });
+  await state.cancelLaunch();
+  expect(mocks.invokeCommand).toHaveBeenLastCalledWith("cancel_launch");
+  expect(useLaunch.getState().launching).toBe(true);
+  finishLaunch([{ ...failed, account_id: "one", error: "已取消" }]);
+  await launch;
+  expect(useLaunch.getState().launching).toBe(false);
+  expect(mocks.emitEvent).toHaveBeenCalledExactlyOnceWith("launch-ended", { success: false });
+});
+
+it("surfaces cancellation errors without claiming the launch stopped", async () => {
+  useLaunch.setState({ launching: true });
+  mocks.invokeCommand.mockRejectedValueOnce(new Error("offline"));
+  await useLaunch.getState().cancelLaunch();
+  expect(mocks.showToast).toHaveBeenCalledWith("error", expect.stringContaining("offline"));
+  expect(useLaunch.getState().launching).toBe(true);
+});
+
+it("keeps a terminal error when a late window warning or queue notice arrives", () => {
+  const emit = useLaunch.getState().addProgressAndLog;
+  const failure = { task_id: 2, account_id: "one", step: "done", status: "error", message: "timeout" };
+  emit(failure);
+  emit({ ...failure, step: "queue", status: "warning" });
+  emit({ ...failure, step: "window", status: "warning", task_id: 1 });
+  expect(useLaunch.getState().progress.one).toEqual(failure);
+  expect(useLaunch.getState().logs.map(log => log.task_id)).toEqual([2, 2, 1]);
+  emit({ ...failure, step: "clean", status: "running", task_id: 3 });
+  emit(failure);
+  expect(useLaunch.getState().progress.one.task_id).toBe(3);
+});
+
+it("allows the keep-client phase and does not regress from cleanup to login", () => {
+  const send = (step: string, status: string) => useLaunch.getState().updateProgress({
+    task_id: 7, account_id: "one", step, status, message: step,
+  });
+  send("connect", "running");
+  send("mutex", "ok");
+  send("cleanup", "running");
+  send("connect", "running");
+  expect(useLaunch.getState().progress.one.step).toBe("cleanup");
+  send("done", "ok");
+  send("clean", "running");
+  expect(useLaunch.getState().progress.one.step).toBe("clean");
+});
+
+it("does not dispatch a second launch while the first is in flight", async () => {
+  mocks.invokeCommand.mockResolvedValueOnce([confirmed]);
+  const state = useLaunch.getState();
+  await Promise.all([state.startLaunch(["one"]), state.startBattleNetOnly(["two"])]);
+  expect(mocks.invokeCommand).toHaveBeenCalledExactlyOnceWith("launch_accounts", { accountIds: ["one"] });
+  expect(mocks.emitEvent).toHaveBeenCalledTimes(1);
 });

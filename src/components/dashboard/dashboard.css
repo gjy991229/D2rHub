@@ -17,3 +17,16 @@
 .account-quick-popover .position-chip[aria-pressed="true"] { border-color: var(--accent); color: var(--text-primary); }
 .launch-group-panel-favorite[aria-pressed="true"] { color: var(--accent); }
 @scope (:root[data-motion="reduced"]) { .dashboard-surface .animate-card-in { animation: none; } }
+
+/* Let the outer viewport scroll before the toolbar and activity list crowd out the account grid. */
+.dashboard-body > .dashboard-workspace {
+  min-height: 232px;
+}
+
+.dashboard-body > .dashboard-workspace:has(.launch-group-panel) {
+  flex: 1 0 auto;
+}
+.dashboard-body .dashboard-workspace:has(.launch-group-panel) > .dashboard-accounts {
+  flex: 1 0 232px;
+  min-height: 232px;
+}

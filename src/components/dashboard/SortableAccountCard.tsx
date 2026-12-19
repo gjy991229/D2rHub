@@ -24,7 +24,7 @@ export function SortableAccountCard({
     disabled: sortingDisabled,
     transition: { duration: 200, easing: "cubic-bezier(.2,.8,.2,1)" },
   });
-  const { progress } = useLaunch();
+  const progress = useLaunch(state => state.progress[account.id]);
   const canStartDrag = (event: SyntheticEvent<HTMLElement>) => {
     if (sortingDisabled || !(event.target instanceof Element)) return false;
     // Portalled editors also bubble through this component's React tree.
@@ -54,7 +54,7 @@ export function SortableAccountCard({
       <AccountGridItem
         {...cardProps}
         account={account}
-        progress={progress[account.id] || null}
+        progress={progress ?? null}
         isSelectionMode={isSelectionMode}
       />
     </div>

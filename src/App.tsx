@@ -1,6 +1,7 @@
 import { LaunchGroupEditor } from "./components/dashboard/LaunchGroupEditor";
-import { useEffect, useRef, useState } from "react";
-import { useAccountBatch, refreshBatchRunning } from "./hooks/useAccountBatch";
+import { useEffect, useState } from "react";
+import { useDashboardActions } from "./hooks/useDashboardActions";
+import { useDashboardDialogs } from "./hooks/useDashboardDialogs";
 import { invokeCommand, listenEvent } from "./platform/tauri";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AlertTriangle } from "lucide-react";
@@ -35,7 +36,7 @@ import {
   LaunchGroupPanel,
 } from "./components/dashboard";
 import { useLaunch } from "./store/launch";
-import { LaunchProgressView } from "./components/Launch/LaunchProgress";
+import { LaunchActivity } from "./components/Launch/LaunchProgress";
 import { AccountInitDialog } from "./components/accounts/AccountInitDialog";
 import { requiresTokenMigration } from "./utils/regionPaths";
 import { Modal } from "./components/ui/Modal";
@@ -43,7 +44,6 @@ import { Button } from "./components/ui/Button";
 import type {
   AudioModSetupState,
   GlobalConfig,
-  AccountMeta,
 } from "./store/types";
 import { sortAccountsByCardOrder } from "./utils/accountOrder";
 import { validateTrackingTarget } from "./utils/trackingTarget";
@@ -54,7 +54,6 @@ import {
   type StatsPagePreferences,
 } from "./utils/battleReport";
 import { useLaunchGroupController } from "./hooks/useLaunchGroupController";
-import { useLaunchSchemeShortcut } from "./hooks/useLaunchSchemeShortcut";
 import { useModCapsulePool } from "./features/modCapsules/useModCapsulePool";
 import { DisclosureDialog } from "./features/disclosures/DisclosureDialog";
 import { useApplicationDisclosure } from "./features/disclosures/useApplicationDisclosure";
@@ -91,38 +90,19 @@ function App() {
     profileDecisionCurrent,
   );
   const { loadAccounts, accounts, deleteAccount, renameAccount, reorderAccounts } = useAccounts();
-  const {
-    launching,
-    startLaunch,
-    startBattleNetOnly,
-    cancelLaunch,
-    logs,
-    clearLogs,
-  } = useLaunch();
+  const launching = useLaunch(state => state.launching);
+  const cancelLaunch = useLaunch(state => state.cancelLaunch);
 
-
-  const [view, setView]         = useState<View>({ type: "loading" });
+  const [view, setView] = useState<View>({ type: "loading" });
   const [showAbout, setShowAbout] = useState(false);
-  const [showInit, setShowInit]   = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<string | null>(null);
-  const [settingsAccountId, setSettingsAccountId] = useState<string | null>(null);
-  const [settingsRequestRevision, setSettingsRequestRevision] = useState(0);
   const petModuleAvailable = !restarting && optionalFeaturesAreAvailable(config)
     && config?.installed_optional_modules?.includes("pet") === true;
-  useEffect(() => {
-    if (!petModuleAvailable) return;
-    let cancelled = false;
-    const listener = listenEvent("pet-open-wardrobe", () => {
-      if (cancelled) return;
-      setSettingsTab("pet"); setSettingsAccountId(null); setShowSettings(true);
-      setSettingsRequestRevision(revision => revision + 1);
-    });
-    void listener.catch(error => {
-      if (!cancelled) showToast("error", String(error));
-    });
-    return () => { cancelled = true; void listener.then(unlisten => unlisten()).catch(() => {}); };
-  }, [petModuleAvailable]);
+  const {
+    settings, openSettings, closeSettings, openModManager,
+    showInit, tokenUpdateAccount, reinitializeAccount,
+    openCreate, openToken, openReinitialize, closeAccount,
+  } = useDashboardDialogs(petModuleAvailable);
+  const showSettings = settings.open;
   const [audioModUpdate, setAudioModUpdate] = useState<AudioModSetupState | null>(null);
   const [sharingReport, setSharingReport] = useState(false);
   const [launchGroupPanelOpen, setLaunchGroupPanelOpen] = useState(false);
@@ -130,12 +110,6 @@ function App() {
   const [launchIssueDetails, setLaunchIssueDetails] = useState<string | null>(null);
   const [exitingForDisclosure, setExitingForDisclosure] = useState(false);
 
-  // Kill confirm modal states
-  const [showKillConfirm, setShowKillConfirm] = useState(false);
-  const [killing, setKilling] = useState(false);
-  const [dispatchingBatch, setDispatchingBatch] = useState(false);
-  const [killTargets, setKillTargets] = useState<string[] | null>(null);
-  const batchLock = useRef(false);
   const disclosureBlockingStartup = initialLoading
     || applicationDisclosure.checking
     || applicationDisclosure.error !== null
@@ -144,35 +118,6 @@ function App() {
   const startupServicesBlocked = disclosureBlockingStartup || profileDecisionPending || restarting;
   const optionalFeaturesAvailable = !restarting && optionalFeaturesAreAvailable(config);
 
-  const handleKillAllD2R = async () => {
-    if (batchLock.current || launching) return;
-    batchLock.current = true;
-    setKilling(true);
-    try {
-      if (killTargets !== null) {
-        const running = await refreshBatchRunning();
-        const ids = killTargets.filter(id => running.has(id));
-        const results = ids.length ? await invokeCommand<{ account_id: string; error: string | null }[]>("close_selected_accounts", { accountIds: ids }) : [];
-        const failures = results.filter(result => result.error);
-        batch.setSelection(failures.length ? { mode: "close", ids: failures.map(result => result.account_id) } : { mode: null, ids: [] });
-        if (failures.length) showToast("error", failures.map(result => `${accounts.find(a => a.id === result.account_id)?.display_name || result.account_id}：${result.error}`).join("；"));
-        else showToast("success", `已关闭选中的 ${killTargets.length} 个账号（已退出的账号自动跳过）`);
-      } else {
-        await invokeCommand("kill_all_d2r_processes");
-        showToast("success", "清理完成，所有暗黑2进程已关闭。");
-      }
-      setShowKillConfirm(false);
-      await batch.refresh();
-    } catch (e) {
-      showToast("error", `关闭进程失败: ${e}`);
-    } finally {
-      setKilling(false);
-      batchLock.current = false;
-    }
-  };
-
-  const [tokenUpdateAccount, setTokenUpdateAccount] = useState<AccountMeta | null>(null);
-  const [reinitializeAccount, setReinitializeAccount] = useState<AccountMeta | null>(null);
   const modCapsules = useModCapsulePool({
     active: view.type === "main" && !startupServicesBlocked && optionalFeaturesAvailable,
     onAssigned: loadAccounts,
@@ -183,21 +128,15 @@ function App() {
     const editFromRoom = (event: Event) => {
       const ids = (event as CustomEvent<string[]>).detail;
       if (!Array.isArray(ids)) return;
-      setShowSettings(false);
+      closeSettings();
       setLaunchGroupPanelOpen(true);
       launchGroups.edit({ id: "", name: "自动跟房", account_ids: ids });
     };
     window.addEventListener("edit-launch-scheme-from-room", editFromRoom);
     return () => window.removeEventListener("edit-launch-scheme-from-room", editFromRoom);
-  }, [launchGroups.edit]);
+  }, [launchGroups.edit, closeSettings]);
 
   const launchGroupPendingDelete = launchGroups.pendingDelete;
-  const openModManager = (action?: "add", edition?: string | null) => {
-    setSettingsTab(action === "add" ? `mod-processing:add:${edition ?? ""}` : "mod-processing");
-    setSettingsAccountId(null);
-    setShowSettings(true);
-  };
-
   const handleShareBattleReport = async (range: BattleReportQuickRange) => {
     if (sharingReport) return;
     setSharingReport(true);
@@ -226,62 +165,18 @@ function App() {
 
   const miniMode = useMiniMode(
     view.type === "main" && !startupServicesBlocked,
-    showSettings || showInit || !!tokenUpdateAccount || !!reinitializeAccount
+    showSettings || showInit
       || showAbout || showAutoUpdateConfirm || !!launchGroupDraft || startupServicesBlocked || view.type !== "main",
   );
-  const batch = useAccountBatch(
-    view.type === "main" && !startupServicesBlocked && !miniMode.mini && accounts.length > 0,
-    !!launchGroupDraft || showSettings || showInit || !!tokenUpdateAccount || !!reinitializeAccount,
-    config, launching || killing || dispatchingBatch,
-  );
-  const schemeShortcutEnabled = useRef(false);
-  schemeShortcutEnabled.current = view.type === "main" && !startupServicesBlocked && !showSettings && !showInit
-    && !tokenUpdateAccount && !reinitializeAccount && !launchGroupDraft && !launchGroups.busy && !showKillConfirm;
-  useLaunchSchemeShortcut(
-    schemeShortcutEnabled.current,
-    async group => {
-      if (batchLock.current) return;
-      batchLock.current = true;
-      setDispatchingBatch(true);
-      try {
-        const settings = useGlobalConfig.getState();
-        if (!schemeShortcutEnabled.current || settings.initialLoading || settings.saving || settings.restarting
-          || useLaunch.getState().launching) return;
-        const current = settings.config?.launch_groups.find(saved => saved.id === group.id);
-        if (!current) return;
-        batch.clear();
-        await useLaunch.getState().startSavedScheme(current.id, current.revision ?? 0);
-      } finally {
-        setDispatchingBatch(false);
-        batchLock.current = false;
-        await batch.refresh();
-      }
-    },
-  );
-  const startDashboardLaunch = async (requestedIds: string[]) => {
-    if (batchLock.current || launching || configSaving) return;
-    batchLock.current = true;
-    setDispatchingBatch(true);
-    try {
-      const running = await refreshBatchRunning();
-      const requested = new Set(requestedIds);
-      const ids = sortAccountsByCardOrder(useAccounts.getState().accounts)
-        .filter(account => requested.has(account.id) && !running.has(account.id)).map(account => account.id);
-      if (!ids.length) { batch.clear(); showToast("info", "所选账号已经运行或已移除"); return; }
-      batch.clear();
-      await startLaunch(ids);
-    } catch (error) { showToast("error", `未启动：${error}`); }
-    finally {
-      setDispatchingBatch(false);
-      batchLock.current = false;
-      await batch.refresh();
-    }
-  };
-  const requestDashboardClose = () => {
-    if (batchLock.current || launching) return;
-    setKillTargets(batch.selection.mode === "close" ? [...batch.selection.ids] : null);
-    setShowKillConfirm(true);
-  };
+  const {
+    batch, killing, dispatchingBatch, killTargets, showKillConfirm, dismissClose,
+    startDashboardLaunch, requestDashboardClose, requestCloseAll, handleKillAllD2R, openBattleNet,
+  } = useDashboardActions({
+    active: view.type === "main" && !startupServicesBlocked,
+    mini: miniMode.mini,
+    suspended: !!launchGroupDraft || showSettings || showInit,
+    schemeBusy: launchGroups.busy,
+  });
   usePreventDragRegionDoubleClick();
 
   // 等待 DOM 渲染完成后显示窗口（避免白屏闪烁）
@@ -565,15 +460,12 @@ function App() {
           onExpand={() => miniMode.switchMode(false)}
           onConfigure={account => {
             if (account && requiresTokenMigration(account.auth_mode, account.region, config)) {
-              setTokenUpdateAccount(account);
+              openToken(account);
             } else if (account && !account.initialized) {
-              if (account.auth_mode === "token") setTokenUpdateAccount(account);
-              else setReinitializeAccount(account);
+              if (account.auth_mode === "token") openToken(account);
+              else openReinitialize(account);
             } else {
-              setSettingsTab(account ? "accounts" : null);
-              setSettingsAccountId(account?.id ?? null);
-              setShowSettings(true);
-              setSettingsRequestRevision(revision => revision + 1);
+              openSettings(account ? "accounts" : null, account?.id ?? null);
             }
           }}
           onManageGroups={() => setLaunchGroupPanelOpen(true)}
@@ -585,9 +477,9 @@ function App() {
             if (details) setLaunchIssueDetails(details);
             setLogRevealRevision(revision => revision + 1);
           }}
-          onRoomAutomation={() => { setSettingsTab("room-automation"); setSettingsAccountId(null); setShowSettings(true); }}
-          onAddAccount={() => setShowInit(true)}
-          onKillAll={() => { setKillTargets(null); setShowKillConfirm(true); }}
+          onRoomAutomation={() => openSettings("room-automation")}
+          onAddAccount={openCreate}
+          onKillAll={requestCloseAll}
         /> : null}
         <div className="flex-1 flex-col min-w-0 min-h-0" style={{ display: miniMode.mini ? "none" : "flex" }}>
         <Dashboard
@@ -603,7 +495,7 @@ function App() {
           onExit={async () => {
             await invokeCommand("hide_main_window");
           }}
-          onOpenConfig={() => { setShowSettings(true); setSettingsTab(null); setSettingsAccountId(null); }}
+          onOpenConfig={() => openSettings()}
           onStats={async () => {
             try {
               await invokeCommand("open_stats_page");
@@ -636,21 +528,13 @@ function App() {
             launchGroups={launchGroups}
             onCancelLaunch={cancelLaunch}
             onStartLaunch={ids => { void startDashboardLaunch(ids); }}
-            onAddAccount={() => setShowInit(true)}
+            onAddAccount={openCreate}
             onRequestKillAll={requestDashboardClose}
             launchGroupPanelOpen={launchGroupPanelOpen}
             onToggleLaunchGroupPanel={() => setLaunchGroupPanelOpen((open) => !open)}
             onOpenModManager={openModManager}
-            onOpenRoomAutomation={() => {
-              setSettingsTab("room-automation");
-              setSettingsAccountId(null);
-              setShowSettings(true);
-            }}
-            onOpenWindowLayouts={() => {
-              setSettingsTab("window-layouts");
-              setSettingsAccountId(null);
-              setShowSettings(true);
-            }}
+            onOpenRoomAutomation={() => openSettings("room-automation")}
+            onOpenWindowLayouts={() => openSettings("window-layouts")}
             showOptionalFeatures={optionalFeaturesAvailable}
             modCapsulePool={modCapsules.pool}
           />
@@ -674,11 +558,7 @@ function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setSettingsTab("mod-processing");
-                    setSettingsAccountId(null);
-                    setShowSettings(true);
-                  }}
+                  onClick={() => openSettings("mod-processing")}
                   className="control-btn shrink-0"
                 >
                   更新识别 Mod
@@ -690,7 +570,7 @@ function App() {
           <div className="dashboard-workspace">
             {(launchGroupPanelOpen || launchGroupDraft) && (
               <LaunchGroupPanel
-                editor={launchGroupDraft ? <LaunchGroupEditor launchGroups={launchGroups} modCapsulePool={modCapsules.pool} hidden={showSettings} onOpenSettings={tab => { setSettingsTab(tab); setSettingsAccountId(null); setShowSettings(true); setSettingsRequestRevision(revision => revision + 1); }} /> : undefined}
+                editor={launchGroupDraft ? <LaunchGroupEditor launchGroups={launchGroups} modCapsulePool={modCapsules.pool} hidden={showSettings} onOpenSettings={openSettings} /> : undefined}
                 groups={config?.launch_groups ?? []}
                 accounts={accounts}
                 config={config}
@@ -716,7 +596,7 @@ function App() {
             {initialLoading ? (
               <AccountGridLoading />
             ) : accounts.length === 0 ? (
-              <AccountGridEmpty onAddAccount={() => setShowInit(true)} onOpenRecognition={optionalFeaturesAvailable ? () => { setSettingsTab("automation"); setSettingsAccountId(null); setShowSettings(true); } : undefined} />
+              <AccountGridEmpty onAddAccount={openCreate} onOpenRecognition={optionalFeaturesAvailable ? () => openSettings("automation") : undefined} />
             ) : (
               <AccountGrid
                 accounts={sortedAccounts}
@@ -741,9 +621,9 @@ function App() {
                     account={a}
                     onRename={renameAccount}
                     onDelete={deleteAccount}
-                    onConfigure={a => { setShowSettings(true); setSettingsTab("accounts"); setSettingsAccountId(a.id); }}
+                    onConfigure={a => openSettings("accounts", a.id)}
                     onLaunch={id => { if (!batch.selection.mode) void startDashboardLaunch([id]); }}
-                    onBattleNetOnly={id => { if (!batch.selection.mode && !batchLock.current) void startBattleNetOnly([id]); }}
+                    onBattleNetOnly={openBattleNet}
                     isSelectionMode={false}
                     selected={!!schemeMember}
                     onToggleSelect={launchGroups.toggleAccount}
@@ -763,8 +643,8 @@ function App() {
                         && member.position_configured
                         && member.position_preset_id === positionId))
                       .map(group => group.name)}
-                    onUpdateToken={setTokenUpdateAccount}
-                    onReinitialize={setReinitializeAccount}
+                    onUpdateToken={openToken}
+                    onReinitialize={openReinitialize}
                     config={config}
                   />;
                 }}
@@ -775,11 +655,9 @@ function App() {
           </div>
 
           {accounts.length > 0 && (
-            <LaunchProgressView
+            <LaunchActivity
               language={config?.app_language}
               accounts={accounts}
-              logs={logs}
-              onClear={clearLogs}
               revealRevision={logRevealRevision}
             />
           )}
@@ -788,9 +666,9 @@ function App() {
       </AppShell>
 
       <AccountInitDialog
-        open={showInit || !!tokenUpdateAccount || !!reinitializeAccount}
-        onClose={() => { setShowInit(false); setTokenUpdateAccount(null); setReinitializeAccount(null); }}
-        onDone={() => { setShowInit(false); setTokenUpdateAccount(null); setReinitializeAccount(null); }}
+        open={showInit}
+        onClose={closeAccount}
+        onDone={closeAccount}
         updateAccount={tokenUpdateAccount}
         reinitializeAccount={reinitializeAccount}
       />
@@ -803,11 +681,11 @@ function App() {
       </Modal>
       <Modal
         open={showKillConfirm}
-        onClose={() => { if (!killing) setShowKillConfirm(false); }}
+        onClose={dismissClose}
         title="确认关闭进程"
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" disabled={killing} onClick={() => setShowKillConfirm(false)}>
+            <Button variant="ghost" disabled={killing} onClick={dismissClose}>
               取消
             </Button>
             <Button variant="danger" onClick={handleKillAllD2R} loading={killing}>
@@ -850,12 +728,12 @@ function App() {
       </Modal>
       <SettingsCenter
         open={showSettings}
-        onClose={() => setShowSettings(false)}
+        onClose={closeSettings}
         onReconfigure={handleReconfigure}
-        onInitializeAccount={() => setShowInit(true)}
-        initialTab={settingsTab}
-        initialRequestRevision={settingsRequestRevision}
-        initialAccountId={settingsAccountId}
+        onInitializeAccount={openCreate}
+        initialTab={settings.tab}
+        initialRequestRevision={settings.revision}
+        initialAccountId={settings.accountId}
       />
 
       <UpdateConfirmModal

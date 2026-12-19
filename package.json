@@ -26,6 +26,7 @@
     "test": "node scripts/run-tests.cjs && vitest run",
     "test:logic": "node scripts/run-tests.cjs",
     "test:ui": "vitest run",
+    "check:launch": "vitest run src/store/launch.ui.test.tsx src/components/Launch/LaunchProgress.ui.test.tsx src/components/dashboard/LaunchRender.ui.test.tsx src/components/dashboard/MiniDashboard.ui.test.tsx src/hooks/useAccountBatch.ui.test.tsx src/hooks/useDashboardActions.ui.test.tsx src/hooks/useDashboardDialogs.ui.test.tsx && cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commands::account:: commands::launch:: infrastructure::process:: application::multi_instance::launch_plan::",
     "preview": "vite preview",
     "tauri": "tauri",
     "publish:downloads": "python scripts/publish-downloads.py",

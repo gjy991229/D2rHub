@@ -35,7 +35,9 @@ export function useBongoCatWindow(loading: boolean, config: GlobalConfig | null)
 }
 
 export function useLaunchEvents(_config: GlobalConfig | null, optionalFeaturesAvailable = true, retainLaunchFailures = false) {
-  const { launching, results, reset: resetLaunch } = useLaunch();
+  const launching = useLaunch(state => state.launching);
+  const results = useLaunch(state => state.results);
+  const resetLaunch = useLaunch(state => state.reset);
   const launchWarnings = useRef(new Set<string>());
   useEffect(() => { launchWarnings.current.clear(); }, [launching]);
 

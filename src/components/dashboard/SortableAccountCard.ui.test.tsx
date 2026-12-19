@@ -26,7 +26,7 @@ vi.mock("@dnd-kit/utilities", () => ({
 }));
 
 vi.mock("../../store/launch", () => ({
-  useLaunch: () => ({ progress: {} }),
+  useLaunch: () => undefined,
 }));
 
 vi.mock("./AccountCard", () => ({

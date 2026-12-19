@@ -169,3 +169,20 @@ describe("select all accounts", () => {
     } finally { input.remove(); }
   });
 });
+
+it("resumes polling after the document starts hidden", async () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    const { result, unmount } = renderHook(() => useAccountBatch(true, false, null, false));
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(result.current.uncertain).toBe(false);
+    expect(mocks.invoke).toHaveBeenCalledWith("refresh_account_running_state");
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    hidden.mockRestore();
+  }
+});

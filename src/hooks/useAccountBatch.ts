@@ -94,7 +94,10 @@ export function useAccountBatch(active: boolean, suspended: boolean, config: Glo
       if (pending) return pending;
       clearTimeout(timer);
       let retryHealth = false;
-      pending = (async () => {
+      // A hidden document can return before the first await. Assign pending before
+      // executing the check so its finally cannot leave a settled promise cached.
+      pending = Promise.resolve().then(async () => {
+        if (disposed) return;
         try {
           const win = getCurrentWindow();
           const visible = !document.hidden && await win.isVisible() && !await win.isMinimized();
@@ -121,7 +124,7 @@ export function useAccountBatch(active: boolean, suspended: boolean, config: Glo
           pending = null;
           if (!disposed) timer = setTimeout(() => { void refresh(); }, retryHealth ? 0 : 3000);
         }
-      })();
+      });
       return pending;
     };
     refreshRef.current = refresh;

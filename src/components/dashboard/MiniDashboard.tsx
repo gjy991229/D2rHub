@@ -163,6 +163,7 @@ export function MiniDashboard(props: MiniDashboardProps) {
   const activeProgress = Object.values(launch.progress).find(progress => progress.status === "running");
   const failures = new Map<string, string>();
   for (const log of launch.logs) {
+    if (log.step === "window" || (log.step === "queue" && log.status === "warning")) continue;
     if (log.status === "error") failures.set(log.account_id, log.message);
     else failures.delete(log.account_id);
   }

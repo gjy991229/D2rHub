@@ -54,3 +54,10 @@ it("starts a mini row with its saved scheme and only the requested account", asy
     localStorage.removeItem("d2rhub-mini-launch-group");
   }
 });
+
+it("retains a launch failure when a delayed window warning arrives", () => {
+  const failure = { timestamp: new Date().toISOString(), account_id: "one", task_id: 7, step: "done", status: "error", message: "timeout" };
+  useLaunch.setState({ logs: [failure, { ...failure, step: "window", status: "warning" }] });
+  renderMini();
+  expect(screen.getByText(/1 launches failed/)).toBeTruthy();
+});

@@ -653,3 +653,18 @@
 :root[data-theme] .dashboard-surface [data-view=cards] .tile-name { line-height: 1.35; }
 .room-quick-summary dd { min-width: 0; }
 .mod-update-hint { color: var(--text-muted); font-size: var(--text-2xs); }
+@media (max-width: 1360px) {
+  .mod-management-action { position: relative; }
+  .mod-update-hint {
+    position: absolute;
+    inset-block-start: 4px;
+    inset-inline-end: 2px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--info);
+    overflow: hidden;
+    white-space: nowrap;
+    text-indent: 100%;
+  }
+}

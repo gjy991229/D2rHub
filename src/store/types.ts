@@ -352,6 +352,7 @@ export interface AccountMeta {
 }
 
 export interface LaunchProgress {
+  task_id?: number;
   account_id: string;
   step: string;
   status: string; // "pending" | "running" | "ok" | "error"
