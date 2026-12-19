@@ -177,6 +177,7 @@ pub(super) fn prepare_scheme_launch(
     id: &str,
     revision: u64,
     requested: Option<&[String]>,
+    preflight: &mut super::launch::LaunchPreflight,
 ) -> Result<PreparedScheme, AppError> {
     let config = state
         .configuration()
@@ -190,8 +191,7 @@ pub(super) fn prepare_scheme_launch(
         .ok_or_else(|| AppError::ConfigReadError("方案已修改，请刷新后再启动".into()))?;
     let account_ids = selected_members(&scheme, requested)?;
     if requested.is_none() && account_ids.len() != scheme.account_ids.len() {
-        super::launch::launch_warning(
-            app,
+        preflight.warn(
             &account_ids[0],
             "scheme",
             "已跳过无效或重复的方案成员，继续启动其余账号",
@@ -221,8 +221,7 @@ pub(super) fn prepare_scheme_launch(
             .iter()
             .any(|layout| &layout.id == id && layout.validate().is_ok())
         {
-            crate::commands::launch::launch_warning(
-                app,
+            preflight.warn(
                 &account_ids[0],
                 "layout",
                 "方案布局不可用，已跳过布局并保留其他启动设置",
@@ -305,8 +304,7 @@ pub(super) fn prepare_scheme_launch(
                 fps: member.fps,
             });
             if overrides.is_none() {
-                crate::commands::launch::launch_warning(
-                    app,
+                preflight.warn(
                     &member.account_id,
                     "scheme",
                     "账号缺少方案快照，本账号使用默认设置启动",

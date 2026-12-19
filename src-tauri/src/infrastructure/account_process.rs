@@ -6,6 +6,23 @@ pub(crate) fn terminate_verified(
     title: &str,
     executable: &std::path::Path,
 ) -> Result<(), String> {
+    terminate_matching(pid, |actual| {
+        matches_close_target(
+            pid,
+            crate::infrastructure::system::find_unique_d2r_pid_by_window_identity(
+                title, executable,
+            ),
+            actual,
+            executable,
+        )
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn terminate_matching(
+    pid: u32,
+    matches: impl FnOnce(&std::path::Path) -> bool,
+) -> Result<(), String> {
     use std::os::windows::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle},
@@ -46,13 +63,8 @@ pub(crate) fn terminate_verified(
     }
     .map_err(|e| e.to_string())?;
     let actual = std::path::PathBuf::from(std::ffi::OsString::from_wide(&image[..length as usize]));
-    if !matches_close_target(
-        pid,
-        crate::infrastructure::system::find_unique_d2r_pid_by_window_identity(title, executable),
-        &actual,
-        executable,
-    ) {
-        return Err("游戏进程身份不匹配，未执行关闭".into());
+    if !matches(&actual) {
+        return Err("进程身份不匹配，未执行关闭".into());
     }
     let status = unsafe { WaitForSingleObject(handle, 0) };
     if status == WAIT_OBJECT_0 {
@@ -63,7 +75,7 @@ pub(crate) fn terminate_verified(
     }
     unsafe { TerminateProcess(handle, 1) }.map_err(|e| e.to_string())?;
     if unsafe { WaitForSingleObject(handle, 3000) } != WAIT_OBJECT_0 {
-        return Err("游戏进程尚未退出，请稍后重试".into());
+        return Err("目标进程尚未退出，请稍后重试".into());
     }
     Ok(())
 }
