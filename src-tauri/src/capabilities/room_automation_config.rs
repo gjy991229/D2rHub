@@ -381,6 +381,40 @@ mod tests {
     }
 
     #[test]
+    fn new_bindings_apply_only_to_new_room_configurations() {
+        let fresh = TestDirectory::new("new_bindings");
+        let initialized = controller(&fresh).load_or_initialize(None, &[]).unwrap();
+        assert_eq!(initialized.config.shortcut, "F9");
+        assert_eq!(initialized.config.join_shortcut, "F10");
+
+        let legacy = json!({
+            "enabled": true,
+            "primary_account_id": "main",
+            "follower_account_ids": ["follower-a"]
+        });
+        let account_keys = ["F9".to_owned(), "F10".to_owned()];
+        for from_sidecar in [false, true] {
+            let root = TestDirectory::new("legacy_bindings");
+            let controller = controller(&root);
+            if from_sidecar {
+                controller
+                    .store
+                    .save_if_generation(0, legacy.clone())
+                    .unwrap();
+            }
+            let global = (!from_sidecar).then(|| legacy.clone());
+            let imported = controller
+                .load_or_initialize(global, &account_keys)
+                .unwrap();
+            assert!(imported.config.runtime_enabled());
+            assert_eq!(imported.config.shortcut, "Ctrl+Alt+R");
+            assert_eq!(imported.config.join_shortcut, "Ctrl+Alt+J");
+            let reloaded = controller.load_or_initialize(None, &account_keys).unwrap();
+            assert_eq!(reloaded.config, imported.config);
+        }
+    }
+
+    #[test]
     fn imports_the_global_value_once_without_sensitive_metadata() {
         let root = TestDirectory::new("one_shot_import");
         let controller = controller(&root);
@@ -659,7 +693,7 @@ mod tests {
 
         let enabled = enabled_config();
         assert!(matches!(
-            controller.save(initial.generation, enabled, &["Ctrl+Alt+R".to_string()]),
+            controller.save(initial.generation, enabled, &["F9".to_string()]),
             Err(RoomAutomationConfigControllerError::InvalidConfig(
                 RoomAutomationConfigError::AccountShortcutConflict(_)
             ))

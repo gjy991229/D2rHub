@@ -279,7 +279,7 @@ describe("RoomAutomationPanel", () => {
     await user.click(await screen.findByText("Shortcuts & join behavior"));
     const shortcut = await screen.findByRole("button", { name: "Create-room shortcut" });
     await user.click(shortcut);
-    expect(shortcut.textContent).toBe("Press a key combination…");
+    expect(shortcut.textContent).toBe("Press a key…");
     fireEvent.keyDown(shortcut, { key: "F12", ctrlKey: true, shiftKey: true });
     await waitFor(() => expect(shortcut.textContent).toBe("Ctrl+Shift+F12"));
 
