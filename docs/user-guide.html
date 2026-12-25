@@ -774,6 +774,7 @@
     <section id="scene-shortcuts">
       <h2>D2RNav 导航与怪物标记</h2>
       <p>在 Mod 加工中选择全屏、小地图、头顶或脚下。加工时只下载选中的简中资源包，校验文件摘要，不限制游戏构建号或导航版本。可在 Mod 库查看更新提示。更新或切换模式时，请保留未经加工的原始 Mod。导航包会覆盖同路径着色器，原 Mod 依赖这些着色器的显示效果可能改变。</p>
+      <p>小地图模式会从加工产物的 <code>data/hd/global/ui/automap/</code> 目录移除 <code>units.sprite</code> 和 <code>units.lowend.sprite</code>，让游戏使用原版单位图标。其他地图贴图会保留。</p>
       <h2>场景重开</h2>
       <p>在 Mod 加工中勾选“场景重开”，可单独加工，也可与局内房间工具、双 Esc 或声纹组合。需在 <strong>A3、崔凡克或 A4 小站处重开或创房</strong>；本模块通过游戏原生小站及房间消息链执行，无需图像识别或 OCR。</p>
       <p>加载加工后的 Mod，使用游戏当前绑定的帮助键触发下一局地狱；与局内房间工具组合时，也可在上述小站处创建房间。模块会替换高清帮助页，原页备份在成品 .mpq 目录的 <code>d2rhub-scene-shortcuts-original-help.json</code>，不修改键位。房名、密码与递增规则仍由自动跟房配置决定。</p>
