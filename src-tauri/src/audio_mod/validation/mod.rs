@@ -66,6 +66,7 @@ pub(super) struct ValidatedAudioMod {
 impl ValidatedAudioMod {
     fn update_available(&self) -> bool {
         !self.current_feature_protocol
+            || super::nav_catalog::outdated(&self.feature_groups)
             || self.feature_groups.iter().any(|group| {
                 (group.id == AUDIO_TELEMETRY_FEATURE_ID
                     && group.recipe_version < AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION)
@@ -324,6 +325,7 @@ fn validate_compatible_audio_mod_directory_with_policy(
         .map(str::to_string);
     let source_mod_name = source_mod_name_from_manifest(&manifest, mods_directory);
 
+    super::nav_resource::validate(&mod_directory, mod_name, &feature_groups)?;
     if has_audio_telemetry {
         for catalog in [AREA_CATALOG_FILE_NAME, ITEM_CATALOG_FILE_NAME] {
             let version = read_protocol_version(&mod_directory.join(catalog))?;
@@ -717,6 +719,7 @@ pub(super) fn installed_mods(mods_directory: &Path) -> Vec<InstalledMod> {
                         && entry.path().join(format!("{original}.mpq")).is_dir()
                     {
                         return Some(InstalledMod {
+                            nav_version: None,
                             name,
                             source_mod_name: None,
                             audio_ready: false,
@@ -736,6 +739,7 @@ pub(super) fn installed_mods(mods_directory: &Path) -> Vec<InstalledMod> {
             let pending = crate::mpq_mod::has_pending_conversion(&entry.path());
             if mpq.is_file() || pending {
                 return Some(InstalledMod {
+                    nav_version: None,
                     name,
                     source_mod_name: None,
                     audio_ready: false,
@@ -809,6 +813,10 @@ pub(super) fn installed_mods(mods_directory: &Path) -> Vec<InstalledMod> {
                 .as_ref()
                 .is_ok_and(|validated| validated.auto_exit_on_death_enabled);
             Some(InstalledMod {
+                nav_version: validation
+                    .as_ref()
+                    .ok()
+                    .and_then(|v| super::nav_catalog::installed(&v.feature_groups)),
                 requires_unpack: false,
                 unpack_recovery_required: false,
                 name,

@@ -51,6 +51,8 @@ pub(crate) struct CustomModEntry {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModCapsule {
+    pub nav_version: Option<String>,
+    pub nav_latest:Option<String>,
     pub id: String,
     pub edition: String,
     pub name: String,

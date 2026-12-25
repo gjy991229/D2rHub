@@ -1,7 +1,7 @@
 import type { AudioModSetupState } from "../../../store/types";
 import { validateAudioModName } from "../../../utils/audioModName";
 import {
-  AUDIO_TELEMETRY_FEATURE_ID, IN_GAME_ROOM_TOOLS_FEATURE_ID, ESC_NEXT_GAME_FEATURE_ID, AUTO_EXIT_ON_DEATH_FEATURE_ID, JCY_INVENTORY_FEATURE_ID,
+  installedNavigation, AUDIO_TELEMETRY_FEATURE_ID, IN_GAME_ROOM_TOOLS_FEATURE_ID, ESC_NEXT_GAME_FEATURE_ID, AUTO_EXIT_ON_DEATH_FEATURE_ID, JCY_INVENTORY_FEATURE_ID,
   audioModFeatureDefaultsForPurpose, hasSelectedAudioModFeature, selectedAudioModFeatureAddsCapability,
 } from "../featureContract";
 import type { ModProcessingDraft, ModWorkflowOrigin } from "./types";
@@ -19,7 +19,11 @@ export function describeModDraft(draft: ModProcessingDraft, state: AudioModSetup
   const requestedSceneAudio = includeAudioTelemetry ? draft.features.includeSceneAudio : undefined;
   const sceneAudioChanged = requestedSceneAudio !== undefined
     && requestedSceneAudio !== (selected?.scene_audio_enabled ?? true);
+  const priorNav = installedNavigation(inherited);
+  const navMode = draft.features.navMode ?? priorNav;
+  const switchingNav = !!priorNav && navMode !== priorNav;
   const selection = {
+    navMode,
     includeSceneAudio: augment
       ? (sceneAudioChanged ? requestedSceneAudio : undefined)
       : includeAudioTelemetry ? requestedSceneAudio ?? selected?.scene_audio_enabled ?? true : undefined,
@@ -35,7 +39,7 @@ export function describeModDraft(draft: ModProcessingDraft, state: AudioModSetup
   };
   const roomOptionsChanged = selection.includeRoomTools
     && selection.roomToolsDefaultHell !== (selected?.room_tools_default_hell ?? true);
-  const updating = draft.recipe.kind === "augment" && (!!selected?.update_required || !!draft.recipe.rebuild || sceneAudioChanged);
+  const updating = draft.recipe.kind === "augment" && (switchingNav || !!selected?.update_required || !!draft.recipe.rebuild || sceneAudioChanged);
   const originalName = draft.recipe.kind === "augment"
     ? draft.recipe.sourceOverride ?? selected?.source_mod_name : null;
   const original = originalName ? state?.installed_mods.find(mod => mod.name.toLowerCase() === originalName.toLowerCase()) : null;
@@ -48,6 +52,7 @@ export function describeModDraft(draft: ModProcessingDraft, state: AudioModSetup
       : !state || state.account_id !== draft.accountId ? (en ? "Inspect the target account before processing" : "请先检查目标账号的 Mod") : "";
   const blockedReason = draft.recipe.kind === "create" && draft.recipe.replaceSource && !draft.recipe.source
     ? (en ? "Same-name processing requires an existing source Mod" : "同名加工需要选择已有源 Mod")
+    : !augment && switchingNav ? (en ? "Change the navigation mode by rebuilding the processed Mod or choosing its original source." : "切换导航模式请增补已加工 Mod，或选择未经加工的原始来源。")
     : targetReason ? targetReason
     : selected?.requires_unpack ? (en ? "Unpack this MPQ in the Mod library before processing" : "请先在 Mod 库点击解压，完成后再加工")
       : selectedName && (!selected || (!augment && !selected.source_eligible)) ? (en ? "The selected Mod is unavailable; rescan and choose again" : "所选 Mod 已不可用，请重新扫描后再选择")

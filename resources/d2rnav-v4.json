@@ -1,0 +1,21 @@
+{
+  "version": "4.2.0",
+  "packages": {
+    "Map": {
+      "sha256": "4b7035911eba3ef7a6d378c38799a5ccb2473e92e76b4c59032543c51d50850c",
+      "size": 4878575
+    },
+    "Full": {
+      "sha256": "a664d1e7f7a0cc33d9c16e0282e19a9c4ee1de7994fb6878359509b1a48f3218",
+      "size": 5061311
+    },
+    "Head": {
+      "sha256": "c4fb5af4b8ba9c730291f6e86d67be36cfb15491a501684fad0c02702d5cdc73",
+      "size": 4975908
+    },
+    "Feet": {
+      "sha256": "53e21ff6e193c5bc572f5ac1855603368fd8818682bf3da2f1b3cbcce43fd8f7",
+      "size": 4975911
+    }
+  }
+}

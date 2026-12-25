@@ -178,6 +178,7 @@ fn features(mask: u8) -> RequestedFeatureGroups {
         esc_next_game: mask & 4 != 0,
         scene_shortcuts: mask & 16 != 0,
         party_loot: mask & 32 != 0,
+        nav_mode: None,
         jcy_inventory: false,
         hostile_auto_restart: false,
         auto_exit_on_death: mask & 8 != 0,

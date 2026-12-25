@@ -67,6 +67,17 @@ pub(super) async fn run_audio_mod_generator(
     };
     let default_options = super::rebuild::AudioOptions::default();
     let options = audio_options.unwrap_or(&default_options);
+    let mut generator_features = requested_features;
+    if let Some(mode) = requested_features.nav_mode {
+        let needs_package = super::nav_resource::needed(source_directory, mode)?;
+        if !needs_package {
+            // An additive build copies the installed navigation resources.
+            generator_features.nav_mode = None;
+            if generator_features.generator_value().is_empty() {
+                generator_features.nav_mode = Some(mode);
+            }
+        }
+    }
     let mut arguments = vec![
         command_name.to_string(),
         "--game".to_string(),
@@ -82,7 +93,7 @@ pub(super) async fn run_audio_mod_generator(
         "--gain".to_string(),
         options.gain.to_string(),
         "--features".to_string(),
-        requested_features.generator_value().to_string(),
+        generator_features.generator_value(),
     ];
     if let Some(source) = source_directory {
         arguments.push("--source".to_string());
@@ -115,6 +126,26 @@ pub(super) async fn run_audio_mod_generator(
         arguments.push("--inventory-preset".to_string());
         arguments.push(preset.to_string_lossy().into_owned());
     }
+    // Keep the extraction alive until the managed child exits, including cancellation.
+    let nav_stage = if let Some(mode) = generator_features.navigation() {
+        progress_floor = 20.min(progress_ceiling);
+        emit_prepare_progress(
+            app,
+            Some(task),
+            account_id,
+            "navigation",
+            progress_floor.min(12),
+            "正在准备 D2RNav 导航资源…",
+        );
+        let build = crate::mod_resources::game_version(game_directory)?;
+        let (stage, path) =
+            super::nav_resource::prepare(app, state, task, mode, progress_floor, &build).await?;
+        arguments.push("--nav-dir".into());
+        arguments.push(path.to_string_lossy().into_owned());
+        Some((stage, path))
+    } else {
+        None
+    };
     arguments.push("--events".to_string());
 
     let mut command = managed_process::command(processor);
@@ -186,5 +217,16 @@ pub(super) async fn run_audio_mod_generator(
             error.trim().to_string()
         });
     }
-    report.ok_or_else(|| "生成器没有返回完成结果".to_string())
+    let report: GeneratorReport = report.ok_or_else(|| "生成器没有返回完成结果".to_string())?;
+    if let Some((_, path)) = nav_stage.as_ref() {
+        let expected = path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|v| v.to_str())
+            .and_then(|v| v.strip_prefix('v'));
+        if super::nav_catalog::installed(&report.feature_groups).as_deref() != expected {
+            return Err("加工报告中的导航版本与所下载的资源不一致".into());
+        }
+    }
+    Ok(report)
 }

@@ -150,6 +150,15 @@ describe("ModCatalogManager", () => {
     expect(screen.queryByTitle("删除自定义参数")).toBeNull();
   });
 
+  it("shows the installed navigation version and optional update", () => {
+    const capsules = pool.capsules.map(c => c.name !== "Ready" ? c : {
+      ...c, feature_groups: ["d2rnav_head"], nav_version: "4.0.0", nav_latest: "4.2.0", update_required: true,
+    });
+    render(<ModCatalogManager catalog={controller({ pool: { ...pool, capsules } })} accounts={[]} onProcess={vi.fn()} />);
+    expect(screen.getByText("D2RNav 4.0.0 → 4.2.0")).toBeTruthy();
+    expect(screen.getByText(/头顶导航 4.0.0/)).toBeTruthy();
+  });
+
   it("opens processing for the exact outdated Mod without expanding settings", async () => {
     const onProcess = vi.fn();
     const capsules = pool.capsules.map(capsule => ({ ...capsule, update_required: capsule.name === "Ready" }));

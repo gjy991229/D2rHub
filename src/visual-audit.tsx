@@ -665,7 +665,7 @@ function installIpcMock() {
       case "check_and_repair_configs":
         return { checked: accounts.length, repaired: [], issues: [] };
       case "get_bundled_processor_status":
-        return { ready: true, blocking_reason: null, capabilities: ["jcy_inventory"] };
+        return { ready: true, blocking_reason: null, capabilities: ["jcy_inventory", "d2rnav"] };
       case "get_mod_resources":
         return {
           catalog: { release_url: "https://github.com/gjy991229/D2rHub/releases", assets: [

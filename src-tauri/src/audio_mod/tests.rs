@@ -588,7 +588,7 @@ fn room_tools_require_a_running_pid_with_a_matching_launch_snapshot() {
 
 #[test]
 fn death_auto_exit_is_an_independent_verified_feature_group() {
-    let requested = RequestedFeatureGroups::from_options(
+    let requested = RequestedFeatureGroups::with_navigation(
         Some(false),
         Some(false),
         Some(false),
@@ -596,6 +596,7 @@ fn death_auto_exit_is_an_independent_verified_feature_group() {
         None,
         None,
         Some(true),
+        None,
         None,
     )
     .unwrap();
@@ -637,7 +638,7 @@ fn death_auto_exit_is_an_independent_verified_feature_group() {
     );
     let disabled = validate_audio_mod(&root, mod_name).unwrap();
     assert!(!disabled.auto_exit_on_death_enabled);
-    let disabled_request = RequestedFeatureGroups::from_options(
+    let disabled_request = RequestedFeatureGroups::with_navigation(
         Some(false),
         Some(false),
         Some(false),
@@ -645,6 +646,7 @@ fn death_auto_exit_is_an_independent_verified_feature_group() {
         None,
         None,
         Some(true),
+        None,
         None,
     )
     .unwrap();
@@ -1086,6 +1088,7 @@ fn generator_report_must_match_requested_and_persisted_groups() {
             esc_next_game: false,
             scene_shortcuts: false,
             party_loot: false,
+            nav_mode: None,
             jcy_inventory: false,
             hostile_auto_restart: false,
             auto_exit_on_death: false,
@@ -1111,6 +1114,7 @@ fn generator_report_must_match_requested_and_persisted_groups() {
             esc_next_game: false,
             scene_shortcuts: false,
             party_loot: false,
+            nav_mode: None,
             jcy_inventory: false,
             hostile_auto_restart: false,
             auto_exit_on_death: false,
@@ -1130,6 +1134,7 @@ fn generator_report_must_match_requested_and_persisted_groups() {
             esc_next_game: false,
             scene_shortcuts: false,
             party_loot: false,
+            nav_mode: None,
             jcy_inventory: false,
             hostile_auto_restart: false,
             auto_exit_on_death: false,
@@ -1155,6 +1160,7 @@ fn generator_report_must_match_requested_and_persisted_groups() {
             esc_next_game: false,
             scene_shortcuts: false,
             party_loot: false,
+            nav_mode: None,
             jcy_inventory: false,
             hostile_auto_restart: false,
             auto_exit_on_death: false,

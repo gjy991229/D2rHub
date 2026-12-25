@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowLeft, CheckCircle2, Layers3, PackageOpen, PackagePl
 import { ProgressBar } from "../../../components/ui/ProgressBar";
 import { Button } from "../../../components/ui/Button";
 import { RoomToolProcessingOptions } from "./RoomToolProcessingOptions";
+import { NavigationChoice } from "./NavigationChoice";
 import { ModProcessorStatus } from "./ModProcessorStatus";
 import { ModPageHeader } from "./ModPageHeader";
 import { ModFeatureChoice as FeatureChoice } from "./ModFeatureChoice";
@@ -27,6 +28,7 @@ function navigateChoices(event: KeyboardEvent<HTMLDivElement>) {
 /** The form renders one explicit workflow draft; it does not own navigation or scanning. */
 export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowController }) {
   const blockedReasonId = useId();
+  const [navigation, setNavigation] = useState(false);
   const [inventory, setInventory] = useState(false);
   const { draft, inspection, analysis, actions, en: isEnglish, minimalMode } = workflow;
   if (!draft || !analysis) return null;
@@ -92,7 +94,7 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
       </ModPageHeader>
 
       <div className="mod-processing-processor"><ModProcessorStatus edition={draft.edition} en={isEnglish}
-        onReady={actions.setProcessorReady} onInventory={setInventory} /></div>
+        onReady={actions.setProcessorReady} onNavigation={setNavigation} onInventory={setInventory} /></div>
       {workflow.error && <p className="mod-catalog-error" role="alert">{workflow.error}</p>}
       {inspection.error && <p className="mod-catalog-error" role="alert">{inspection.error}</p>}
       <section className="mod-processing-section mod-processing-target">
@@ -312,6 +314,8 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
                 disabled={preparing}
                 onChange={value => actions.changeFeatures({ includePartyLoot: value })}
               />
+              <NavigationChoice en={isEnglish} available={navigation} disabled={preparing}
+                mode={analysis.selection.navMode} onChange={navMode => actions.changeFeatures({ navMode })} />
               <FeatureChoice
                 title={isEnglish ? "Inventory and stash" : "背包与仓库"}
                 detail={!inventory && !inheritedFeatureGroups.includes("jcy_inventory") ? (isEnglish ? "This processor does not support the JCY preset." : "当前加工器不支持 JCY 预设。") : isEnglish ? "Apply the JCY layout, sprites, and embedded cube. The preset downloads when processing needs it." : "应用 JCY 布局、贴图与内嵌方盒。加工需要时下载预设。"}

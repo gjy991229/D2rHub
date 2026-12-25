@@ -431,6 +431,12 @@ fn build_pool(
             let processed =
                 !entry.installed.feature_groups.is_empty() || entry.installed.update_required;
             ModCapsule {
+                nav_version: entry.installed.nav_version.clone(),
+                nav_latest: entry
+                    .installed
+                    .nav_version
+                    .as_ref()
+                    .map(|_| crate::audio_mod::nav_catalog::latest()),
                 id: entry.id.clone(),
                 edition: entry.edition.clone(),
                 name: entry.installed.name.clone(),
@@ -475,6 +481,13 @@ fn build_pool(
                 })
             });
         ModCapsule {
+            nav_version: linked.and_then(|m| m.installed.nav_version.clone()),
+            nav_latest: linked.and_then(|m| {
+                m.installed
+                    .nav_version
+                    .as_ref()
+                    .map(|_| crate::audio_mod::nav_catalog::latest())
+            }),
             requires_unpack: linked.is_some_and(|m| m.installed.requires_unpack),
             unpack_recovery_required: linked.is_some_and(|m| m.installed.unpack_recovery_required),
             id: entry.id.clone(),
@@ -585,12 +598,24 @@ pub async fn get_mod_capsule_pool(
     state: tauri::State<'_, SharedState>,
 ) -> Result<ModCapsulePool, String> {
     let shared = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
+    let mut pool = tokio::task::spawn_blocking(move || {
         let _catalog = lock_catalog()?;
         scan_pool_locked(&shared, &app)
     })
     .await
-    .map_err(|error| format!("读取 Mod 共享目录的后台任务异常退出：{error}"))?
+    .map_err(|error| format!("读取 Mod 共享目录的后台任务异常退出：{error}"))??;
+    if pool.capsules.iter().any(|c| c.nav_version.is_some()) {
+        // Never hold the catalog lock during a network request.
+        crate::audio_mod::nav_catalog::refresh().await;
+        let latest = crate::audio_mod::nav_catalog::latest();
+        for capsule in &mut pool.capsules {
+            if let Some(version) = &capsule.nav_version {
+                capsule.update_required |= crate::downloads::version_newer(&latest, version);
+                capsule.nav_latest = Some(latest.clone());
+            }
+        }
+    }
+    Ok(pool)
 }
 
 #[tauri::command]
@@ -598,6 +623,7 @@ pub async fn scan_mod_capsule_pool(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedState>,
 ) -> Result<ModCapsulePool, String> {
+    crate::audio_mod::nav_catalog::refresh().await;
     get_mod_capsule_pool(app, state).await
 }
 
@@ -1093,6 +1119,8 @@ mod tests {
 
     fn sample_capsule(edition: &str, origin: &str) -> ModCapsule {
         ModCapsule {
+            nav_version: None,
+            nav_latest: None,
             requires_unpack: false,
             unpack_recovery_required: false,
             id: scanned_capsule_id(edition, "Sample"),
@@ -1283,6 +1311,7 @@ mod tests {
             id: scanned_capsule_id("CN", "Sample"),
             edition: "CN".to_string(),
             installed: InstalledMod {
+                nav_version: None,
                 requires_unpack: false,
                 unpack_recovery_required: false,
                 name: "Sample".to_string(),

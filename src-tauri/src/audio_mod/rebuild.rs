@@ -41,6 +41,7 @@ pub(super) fn recipe(
             "scene_shortcuts" => 7,
             "party_loot" => 4,
             JCY_INVENTORY_FEATURE_ID => JCY_INVENTORY_FEATURE_RECIPE_VERSION,
+            id if super::NavMode::from_id(id).is_some() => 1,
             "hostile_auto_restart" => 1,
             "auto_exit_on_death" => AUTO_EXIT_ON_DEATH_FEATURE_RECIPE_VERSION,
             _ => {
@@ -108,7 +109,7 @@ mod tests {
     use super::*;
     #[test]
     fn rebuild_does_not_downgrade_future_known_recipes() {
-        let request = RequestedFeatureGroups::from_options(
+        let request = RequestedFeatureGroups::with_navigation(
             Some(false),
             Some(true),
             Some(false),
@@ -116,6 +117,7 @@ mod tests {
             None,
             None,
             Some(false),
+            None,
             None,
         )
         .unwrap();
@@ -132,7 +134,7 @@ mod tests {
     }
     #[test]
     fn rebuild_keeps_old_audio_options_across_protocol_changes() {
-        let request = RequestedFeatureGroups::from_options(
+        let request = RequestedFeatureGroups::with_navigation(
             Some(false),
             Some(true),
             Some(false),
@@ -140,6 +142,7 @@ mod tests {
             None,
             None,
             Some(false),
+            None,
             None,
         )
         .unwrap();

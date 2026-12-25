@@ -26,6 +26,8 @@ export function ModCatalogEntry({ capsule, accounts, en, minimalMode, busy, onUp
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(capsule.launch_arguments);
   const featureLabels = capsuleFeatureLabels(capsule, en, minimalMode);
+  const navUpdate = capsule.nav_version && capsule.nav_latest && capsule.nav_version !== capsule.nav_latest
+    && capsule.nav_latest.localeCompare(capsule.nav_version, "en", { numeric: true }) > 0;
   const assignedNames = capsule.assigned_account_ids
     .map(id => accounts.find(account => account.id === id)?.display_name || id)
     .join(en ? ", " : "、");
@@ -47,7 +49,7 @@ export function ModCatalogEntry({ capsule, accounts, en, minimalMode, busy, onUp
         {featureLabels.length > 0 && <p className="mod-library-feature-list">{featureLabels.join(" · ")}</p>}
         <small>{assignedNames ? `${en ? "Used by" : "使用账号"}：${assignedNames}` : (en ? "No accounts assigned" : "尚未分配给账号")}</small>
         {capsule.issue && <p className="mod-catalog-error" role="status">{capsule.issue}</p>}
-        {capsule.update_required && <small className="mod-library-update">{en ? "Feature update available" : "功能需要更新"}</small>}
+        {capsule.update_required && <small className="mod-library-update">{navUpdate ? `D2RNav ${capsule.nav_version} → ${capsule.nav_latest}` : en ? "Feature update available" : "功能需要更新"}</small>}
       </div>
       <div className="mod-entry-actions">{capsule.update_required && <Button size="sm" disabled={busy} onClick={onProcess}>{en ? "Update" : "更新"}</Button>}
       <Button size="sm" variant="ghost" aria-expanded={expanded} aria-controls={detailsId}

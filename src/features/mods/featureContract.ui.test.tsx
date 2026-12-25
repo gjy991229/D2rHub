@@ -8,6 +8,15 @@ import {
 } from "./featureContract";
 
 describe("audio feature group truth", () => {
+  it.each(["Full", "Map", "Head", "Feet"] as const)("supports standalone navigation %s", navMode => {
+    const selection = { includeAudioTelemetry: false, includeRoomTools: false, includeAutoExitOnDeath: false, navMode };
+    const installed = ["d2rnav_" + navMode.toLowerCase()];
+    expect(hasSelectedAudioModFeature(selection)).toBe(true);
+    expect(audioModFeatureInvokeOptions(selection).navMode).toBe(navMode);
+    expect(selectedAudioModFeatureAddsCapability(selection, installed)).toBe(false);
+    expect(selectedAudioModFeatureAddsCapability({ ...selection, navMode: "Off" }, installed)).toBe(true);
+  });
+
   it("only sends scene-audio preferences when audio recognition is selected", () => {
     const selection = { includeAudioTelemetry: true, includeSceneAudio: false, includeRoomTools: true, includeAutoExitOnDeath: false };
     expect(audioModFeatureInvokeOptions(selection).includeSceneAudio).toBe(false);

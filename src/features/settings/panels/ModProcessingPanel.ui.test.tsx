@@ -6,11 +6,25 @@ import { modState, workflowFixture } from "../../mods/workflow/testFixtures";
 import { initialModFeatures } from "../../mods/workflow/model";
 import type { TaskSnapshot } from "../../tasks/types";
 
-vi.mock("../../../platform/tauri", () => ({ invokeCommand: vi.fn(async () => ({ ready: true })) }));
+vi.mock("../../../platform/tauri", () => ({ invokeCommand: vi.fn(async () => ({ ready: true, capabilities: ["d2rnav"] })) }));
 afterEach(cleanup);
 
 describe("ModProcessingPanel", () => {
 
+
+  it("selects a D2RNav preset and rebuilds mode changes from the original", async () => {
+    const state = { ...modState, installed_mods: [{ ...modState.installed_mods[0], feature_groups: ["d2rnav_full"] }] };
+    const recipe = { kind: "augment" as const, modName: "MyExistingMod" };
+    const workflow = workflowFixture({ state, draft: { recipe, origin: "library", features: initialModFeatures("library") } });
+    render(<ModProcessingPanel workflow={workflow} />);
+    const select = await screen.findByRole("combobox", { name: /导航模式/ });
+    expect((select as HTMLSelectElement).value).toBe("Full");
+    expect(Array.from((select as HTMLSelectElement).options, item => item.value)).toEqual(["Full", "Map", "Head", "Feet"]);
+    await userEvent.selectOptions(select, "Map");
+    expect(workflow.actions.changeFeatures).toHaveBeenCalledWith({ navMode: "Map" });
+    const switched = workflowFixture({ state, draft: { recipe, origin: "library", features: { ...initialModFeatures("library"), navMode: "Map" } } });
+    expect(switched.analysis?.updating).toBe(true);
+  });
 
   it("supports arrow keys for source and output radio choices", async () => {
     const workflow = workflowFixture({ draft: { recipe: { kind: "create", source: "MyExistingMod", name: "New", replaceSource: false } } });
