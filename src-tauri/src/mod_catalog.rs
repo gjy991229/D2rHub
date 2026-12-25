@@ -592,6 +592,48 @@ fn scan_pool_locked(state: &SharedState, app: &tauri::AppHandle) -> Result<ModCa
     Ok(build_pool(&config, generation, &payload, &scanned))
 }
 
+/// Resolve selections from the live catalog without assigning them to accounts.
+pub(crate) fn launch_mod_choices(
+    state: &SharedState,
+    app: &tauri::AppHandle,
+    choices: &HashMap<String, Option<String>>,
+) -> Result<HashMap<String, String>, String> {
+    if choices.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let _guard = lock_catalog()?;
+    let pool = scan_pool_locked(state, app)?;
+    choices
+        .iter()
+        .map(|(account, id)| {
+            let args = match id {
+                None => String::new(),
+                Some(id) => {
+                    let edition = pool
+                        .accounts
+                        .iter()
+                        .find(|a| a.account_id == *account)
+                        .and_then(|a| a.edition.as_deref())
+                        .ok_or("账号未关联游戏版本")?;
+                    pool.capsules
+                        .iter()
+                        .find(|m| {
+                            m.id == *id
+                                && m.edition == edition
+                                && m.ready
+                                && !m.requires_unpack
+                                && !m.unpack_recovery_required
+                        })
+                        .ok_or("临时 Mod 不可用，请重新选择")?
+                        .launch_arguments
+                        .clone()
+                }
+            };
+            Ok((account.clone(), args))
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub async fn get_mod_capsule_pool(
     app: tauri::AppHandle,

@@ -97,6 +97,11 @@ export function launchGroupAccountIds(group: LaunchGroup): string[] {
  * mod_list can contain additional flags, so availability must be based on
  * the selected Mod rather than the whole command line.
  */
+export function launchModLabel(argumentsValue: string, fallback: string): string {
+  const match = /(?:^|\s)-mod(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s]+))/i.exec(argumentsValue);
+  return match?.[1] || match?.[2] || match?.[3] || fallback;
+}
+
 function launchModName(argumentsText: string | null | undefined): string | null {
   const value = argumentsText?.trim() ?? "";
   if (!value) return null;

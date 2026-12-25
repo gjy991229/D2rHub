@@ -1200,6 +1200,7 @@ pub async fn launch_accounts(
 /// Capture cancellation at admission, before scheme preparation and recovery.
 /// Warnings become events only once the task exists and has an ID.
 pub(super) struct LaunchPreflight {
+    pub(super) once_mods: std::collections::HashMap<String, String>,
     ticket: CancellationTicket,
     warnings: Vec<(String, &'static str, String)>,
 }
@@ -1207,6 +1208,7 @@ pub(super) struct LaunchPreflight {
 impl LaunchPreflight {
     fn new(state: &SharedState) -> Self {
         Self {
+            once_mods: Default::default(),
             ticket: state.multi_instance().facade().cancellation_ticket(),
             warnings: Vec::new(),
         }
@@ -1230,6 +1232,7 @@ pub(crate) async fn launch_saved_scheme(
     id: String,
     revision: u64,
     account_ids: Option<Vec<String>>,
+    mod_choices: Option<std::collections::HashMap<String, Option<String>>>,
 ) -> Result<Vec<LaunchResult>, AppError> {
     let shared = state.inner().clone();
     let _admission = shared
@@ -1238,6 +1241,10 @@ pub(crate) async fn launch_saved_scheme(
         .map_err(|_| AppError::ConfigReadError("另一个启动任务正在执行".into()))?;
     use super::launch_scheme::PreparedScheme;
     let mut preflight = LaunchPreflight::new(&shared);
+    if let Some(choices) = mod_choices {
+        preflight.once_mods = crate::mod_catalog::launch_mod_choices(&shared, &app, &choices)
+            .map_err(AppError::ConfigReadError)?;
+    }
     match super::launch_scheme::prepare_scheme_launch(
         &app,
         &state,
@@ -1319,6 +1326,16 @@ async fn launch_accounts_task(
         entries: entries.clone(),
     })
     .map_err(|error| AppError::Unknown(format!("创建任务重试数据失败: {error}")))?;
+    // A retry should use the saved recipe. Only modify this invocation after serializing it.
+    let mut entries = entries;
+    if let Some(items) = entries.as_mut() {
+        super::launch_scheme::apply_once_mods(items, &preflight.once_mods)?;
+    }
+    let once_mods = preflight
+        .once_mods
+        .keys()
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
     let mut request = TaskRequest::new("account-launch")
         .with_conflict_key("host-runtime-launch")
         .with_retry_payload(retry_payload)
@@ -1350,6 +1367,7 @@ async fn launch_accounts_task(
             entries,
             session_id.as_deref(),
             cancellation_ticket,
+            &once_mods,
         )
         .await
     })
@@ -1411,6 +1429,7 @@ async fn launch_accounts_impl(
     entries: Option<Vec<LaunchAccountEntry>>,
     session_id: Option<&str>,
     cancellation_ticket: CancellationTicket,
+    once_mods: &std::collections::HashSet<String>,
 ) -> Result<Vec<LaunchResult>, AppError> {
     let plan = LaunchBatchPlan::from_request(account_ids, entries)?;
     if plan.is_empty() {
@@ -1546,6 +1565,16 @@ async fn launch_accounts_impl(
             plan.override_for(account_id).map(|_| meta.mod_args.clone());
         let layout_target = layout_plan.as_ref().and_then(|layout| layout.target(&meta));
         let effective = resolve_launch_entry(&config, &plan, &meta, layout_target.is_some());
+        if once_mods.contains(account_id) {
+            if let Err(error) = &effective {
+                results.push(failed_before_game(
+                    account_id,
+                    error,
+                    progress_emitter(&app, account_id),
+                ));
+                continue;
+            }
+        }
         let (meta, graphics_override) = effective.unwrap_or_else(|error| {
             launch_warning(
                 &app,

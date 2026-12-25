@@ -455,6 +455,10 @@ function App() {
         {miniMode.mini ? <MiniDashboard
           busy={miniMode.busy}
           pinned={miniMode.pinned}
+          onAssign={modCapsules.assign}
+          onRefresh={modCapsules.refresh}
+          assigning={!!modCapsules.assigningAccountId}
+          onResize={miniMode.fitRows}
           modCapsulePool={modCapsules.pool}
           onPin={miniMode.togglePin}
           onExpand={() => miniMode.switchMode(false)}

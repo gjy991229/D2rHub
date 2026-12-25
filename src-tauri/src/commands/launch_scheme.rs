@@ -169,6 +169,32 @@ pub(crate) fn get_launch_scheme_defaults(
     })
 }
 
+/// These entries are ephemeral. The session and the retry payload retain the recipe.
+pub(super) fn apply_once_mods(
+    entries: &mut [LaunchAccountEntry],
+    choices: &std::collections::HashMap<String, String>,
+) -> Result<(), AppError> {
+    for (id, args) in choices {
+        let member = entries
+            .iter_mut()
+            .find(|entry| &entry.account_id == id)
+            .ok_or_else(|| {
+                AppError::ConfigReadError("临时 Mod 只能用于本次选中的方案成员".into())
+            })?;
+        let values = member
+            .overrides
+            .get_or_insert_with(|| LaunchAccountOverrides {
+                snapshot: None,
+                mod_args: String::new(),
+                position_preset_id: None,
+                resolution: None,
+                fps: None,
+            });
+        values.mod_args.clone_from(args);
+    }
+    Ok(())
+}
+
 /// Read-only preflight and the durable working-copy commit happen under one
 /// launch admission lease. No frontend supplied entries are trusted here.
 pub(super) fn prepare_scheme_launch(
@@ -197,7 +223,13 @@ pub(super) fn prepare_scheme_launch(
             "已跳过无效或重复的方案成员，继续启动其余账号",
         );
     }
+    let has_temporary_mods = !preflight.once_mods.is_empty();
     let defaults = |reason: String| {
+        if has_temporary_mods {
+            return Err(AppError::ConfigReadError(format!(
+                "临时 Mod 未应用，已停止本次启动：{reason}"
+            )));
+        }
         Ok(PreparedScheme::Defaults {
             account_ids: account_ids.clone(),
             reason,
@@ -316,13 +348,19 @@ pub(super) fn prepare_scheme_launch(
             }
         })
         .collect();
-    let plan = LaunchBatchPlan::from_request(None, Some(entries.clone()))?;
+    let mut effective_entries = entries.clone();
+    apply_once_mods(&mut effective_entries, &preflight.once_mods)?;
+    let plan = LaunchBatchPlan::from_request(None, Some(effective_entries))?;
     let can_start = account_ids.iter().any(|id| {
         let Ok(original) = AccountManager::load_meta(&config.accounts_dir, id) else {
             return false;
         };
-        let (effective, _) = super::launch::resolve_launch_entry(&config, &plan, &original, false)
-            .unwrap_or((original, None));
+        let effective = match super::launch::resolve_launch_entry(&config, &plan, &original, false)
+        {
+            Ok((effective, _)) => effective,
+            Err(_) if preflight.once_mods.contains_key(id) => return false,
+            Err(_) => original,
+        };
         super::launch::preflight_account_meta(
             &config,
             &effective,
@@ -448,6 +486,35 @@ fn selected_members(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn once_mods_are_scoped_to_requested_members_and_do_not_change_the_recipe() {
+        let recipe = vec![LaunchAccountEntry {
+            account_id: "one".into(),
+            overrides: Some(LaunchAccountOverrides {
+                snapshot: None,
+                mod_args: "-mod saved -txt".into(),
+                position_preset_id: None,
+                resolution: None,
+                fps: Some(60),
+            }),
+        }];
+        for args in ["", "-mod temp -txt"] {
+            let mut launch = recipe.clone();
+            apply_once_mods(&mut launch, &[("one".into(), args.into())].into()).unwrap();
+            assert_eq!(launch[0].overrides.as_ref().unwrap().mod_args, args);
+            assert_eq!(launch[0].overrides.as_ref().unwrap().fps, Some(60));
+            assert_eq!(
+                recipe[0].overrides.as_ref().unwrap().mod_args,
+                "-mod saved -txt"
+            );
+        }
+        assert!(apply_once_mods(
+            &mut recipe.clone(),
+            &[("other".into(), String::new())].into()
+        )
+        .is_err());
+    }
 
     #[test]
     fn fallback_launch_uses_only_selected_members_in_saved_order() {

@@ -25,7 +25,7 @@ interface LaunchState {
   drawerOpen: boolean;
 
   startLaunch: (accountIds: string[]) => Promise<void>;
-  startSavedScheme: (id: string, revision: number, accountIds?: string[]) => Promise<void>;
+  startSavedScheme: (id: string, revision: number, accountIds?: string[], modChoices?: Record<string, string | null>) => Promise<void>;
   startSchemeLaunch: (entries: LaunchAccountEntry[]) => Promise<void>;
   startBattleNetOnly: (accountIds: string[]) => Promise<void>;
   cancelLaunch: () => Promise<void>;
@@ -90,9 +90,9 @@ export const useLaunch = create<LaunchState>((set, get) => {
       "启动失败",
     ),
 
-    startSavedScheme: (id, revision, accountIds) => run(
+    startSavedScheme: (id, revision, accountIds, modChoices) => run(
       accountIds ?? useGlobalConfig.getState().config?.launch_groups.find(group => group.id === id)?.account_ids ?? [],
-      () => invokeCommand<LaunchResult[]>("launch_saved_scheme", { id, revision, accountIds }),
+      () => invokeCommand<LaunchResult[]>("launch_saved_scheme", { id, revision, accountIds, ...(modChoices ? { modChoices } : {}) }),
       "启动方案失败", "all",
     ),
 
