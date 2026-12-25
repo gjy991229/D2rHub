@@ -26,9 +26,12 @@ fn journal_path(root: &Path, id: &str) -> PathBuf {
 
 pub(super) fn commit(root: &Path, name: &str, stage: &Path, id: &str) -> Result<String, String> {
     generated_audio_mod_name(name)?;
+    // Generator validation returns a canonical Windows path.
+    let relative = PathBuf::from(format!(".d2rhub-source-stage-{id}")).join(name);
     if id.len() != 32
         || !id.bytes().all(|b| b.is_ascii_hexdigit())
-        || stage != root.join(format!(".d2rhub-source-stage-{id}")).join(name)
+        || (stage != root.join(&relative)
+            && stage != canonical_safe_mods_root(root)?.join(&relative))
     {
         return Err("同名加工暂存目录无效".into());
     }
