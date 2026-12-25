@@ -1181,15 +1181,6 @@ async fn upgrade_audio_mod_impl(
         || force_rebuild
         || current.update_required
         || current_validated.is_none();
-    if rebuilding
-        && nav_mode != Some(NavMode::Off)
-        && current_validated
-            .as_ref()
-            .and_then(|v| nav_catalog::installed(&v.feature_groups))
-            .is_some_and(|v| crate::downloads::version_newer(&v, &nav_catalog::latest()))
-    {
-        return Err("本地导航高于可用资源版本，已阻止降级，请联网刷新后重试".into());
-    }
     let old_directory = mods_directory.join(mod_name);
     validation::validate_recoverable_audio_mod_directory(
         &mods_directory,

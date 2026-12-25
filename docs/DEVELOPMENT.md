@@ -20,7 +20,7 @@ Windows 构建前置条件详见 [Tauri 文档](https://v2.tauri.app/start/prere
 ```powershell
 git clone https://github.com/gjy991229/D2rHub.git
 git clone https://github.com/gjy991229/d2r-audio-mod.git
-git -C d2r-audio-mod checkout 42de06c104e25c7617b036cdefeb53bf506aaa76
+git -C d2r-audio-mod checkout 6c800ab063aa29362f1632d4803e0378182786a6
 Set-Location D2RHub
 npm ci
 npm run tauri dev

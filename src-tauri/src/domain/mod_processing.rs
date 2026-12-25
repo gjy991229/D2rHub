@@ -87,9 +87,9 @@ pub enum NavMode {
 }
 impl NavMode {
     pub(crate) fn version(self, fingerprint: &str) -> Option<&str> {
-        let raw = fingerprint.strip_suffix(&format!("-zhCN-{self:?}"))?;
-        let v = semver::Version::parse(raw).ok()?;
-        (v.major >= 4 && v.pre.is_empty() && v.build.is_empty()).then_some(raw)
+        fingerprint
+            .strip_suffix(&format!("-zhCN-{self:?}"))
+            .filter(|s| !s.is_empty())
     }
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -568,11 +568,11 @@ fn validate_supported_feature_group(
             Ok(())
         }
         id if NavMode::from_id(id).is_some() => {
-            let mode = NavMode::from_id(id).unwrap();
-            if group.recipe_version == 1 && mode.version(&group.fingerprint).is_some() {
+            // The recipe is a processor contract. The package version is display metadata.
+            if group.recipe_version == 1 {
                 Ok(())
             } else {
-                Err("导航版本或模式无效".into())
+                Err("不支持的导航加工配方".into())
             }
         }
         JCY_INVENTORY_FEATURE_ID => {
