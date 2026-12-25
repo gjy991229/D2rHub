@@ -60,3 +60,15 @@
 }
 .maintenance-utilities button { justify-self: start; }
 .maintenance-utilities p { margin-top: 5px; }
+
+@media (max-width: 880px) {
+  .account-settings-strip {
+    min-width: 0;
+    padding-block: 3px 6px;
+  }
+  .account-settings-strip > .account-option {
+    flex: 0 0 min(215px, 85%);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .account-settings-strip .account-option-custom { margin-top: 0; }
+}

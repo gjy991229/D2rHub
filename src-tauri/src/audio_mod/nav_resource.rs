@@ -1,0 +1,303 @@
+use super::nav_catalog;
+use super::{NavMode, TemporaryDirectory};
+use crate::{application::task_runtime::TaskHandle, downloads, state::SharedState};
+use std::path::{Path, PathBuf};
+
+pub(super) fn needed(source: Option<&Path>, mode: NavMode) -> Result<bool, String> {
+    if let Some(dir) = source {
+        for name in ["d2rhub-mod-manifest.json", "audio-telemetry-manifest.json"] {
+            let path = dir.join(name);
+            if !path.is_file() {
+                continue;
+            }
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            let groups = crate::domain::mod_processing::parse_feature_groups(&doc)?;
+            if mode != NavMode::Off && nav_catalog::outdated(&groups) {
+                return Err("请从原始 Mod 重做以更新旧版导航".into());
+            }
+            if let Some(existing) = groups.iter().find_map(|g| NavMode::from_id(&g.id)) {
+                if existing != mode {
+                    return Err("切换导航模式需要使用原始 Mod 重做".into());
+                }
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub(super) async fn prepare(
+    app: &tauri::AppHandle,
+    state: &SharedState,
+    task: &TaskHandle,
+    mode: NavMode,
+    ceiling: u8,
+    game_build: &str,
+) -> Result<(TemporaryDirectory, PathBuf), String> {
+    let mode = format!("{mode:?}");
+    let asset = nav_catalog::payload(&mode);
+    let stage = TemporaryDirectory::create(
+        std::env::temp_dir().join(format!("d2rhub-nav-{}", uuid::Uuid::new_v4())),
+    )?;
+    let zip = stage.path().join("nav.zip");
+    downloads::download(app, state, &asset, &zip, task, ceiling)
+        .await
+        .map_err(|e| format!("下载 D2RNav 失败：{e}"))?;
+    unpack(stage, &zip, task, &mode, &asset.version, game_build)
+}
+
+fn unpack(
+    stage: TemporaryDirectory,
+    zip: &Path,
+    task: &TaskHandle,
+    mode: &str,
+    version: &str,
+    game_build: &str,
+) -> Result<(TemporaryDirectory, PathBuf), String> {
+    // A release is data only. Never pass executables, nested archives or
+    // files outside the expected MPQ tree on to the generator.
+    {
+        let archive = zip::ZipArchive::new(std::fs::File::open(zip).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        for name in archive.file_names() {
+            if name.ends_with('/') || name == "D2RNav/D2RNav.mpq/modinfo.json" {
+                continue;
+            }
+            let rel = name
+                .strip_prefix("D2RNav/D2RNav.mpq/data/")
+                .ok_or("导航包目录结构不兼容")?;
+            let ext = rel
+                .rsplit('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if !matches!(
+                ext.as_str(),
+                "bin" | "txt" | "json" | "sprite" | "dt1" | "particles"
+            ) {
+                return Err(format!("导航包包含不支持的资源 {rel}"));
+            }
+        }
+    }
+    crate::mod_resources::extract(zip, stage.path(), "D2RNav", task)?;
+    let base = stage.path().join(format!("v{version}"));
+    std::fs::create_dir(&base).map_err(|e| e.to_string())?;
+    let dir = base.join(mode);
+    let build = std::fs::read_to_string(
+        stage
+            .path()
+            .join("D2RNav/D2RNav.mpq/data/global/dataversionbuild.txt"),
+    )
+    .map_err(|e| e.to_string())?;
+    if build.trim() != game_build {
+        return Err(format!(
+            "D2RNav {version} 适用游戏构建 {}，当前为 {game_build}，已取消导航加工",
+            build.trim()
+        ));
+    }
+    std::fs::rename(stage.path().join("D2RNav/D2RNav.mpq"), &dir).map_err(|e| e.to_string())?;
+    Ok((stage, dir))
+}
+
+pub(super) fn validate(
+    dir: &Path,
+    name: &str,
+    groups: &[super::GeneratorFeatureGroup],
+) -> Result<(), String> {
+    let mut modes = groups.iter().filter_map(|g| NavMode::from_id(&g.id));
+    let Some(mode) = modes.next() else {
+        return Ok(());
+    };
+    if modes.next().is_some() {
+        return Err("Mod 同时声明多个导航模式".into());
+    }
+    let root = dir.join(format!("{name}.mpq/data"));
+    for file in [
+        "cs_light_bin_c.bin",
+        "cs_light_grid_c.bin",
+        "ps_global_attenuation_p.bin",
+        "vs_ui_v.bin",
+        "ps_ui_p.bin",
+    ] {
+        if !root
+            .join("hd/shaders")
+            .join(file)
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Err(format!("缺少导航着色器 {file}"));
+        }
+    }
+    if mode != NavMode::Map {
+        for file in [
+            "global/ui/layouts/d2rnavoverlayhd.json",
+            "global/ui/layouts/hudpanelhd.json",
+            "global/ui/layouts/controller/hudpanelhd.json",
+            "hd/global/ui/panel/hud_02/navwatch_full.sprite",
+            "hd/global/ui/panel/hud_02/navwatch_full.lowend.sprite",
+        ] {
+            if !root.join(file).is_file() {
+                return Err(format!("缺少导航资源 {file}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_pinned_navigation_mirrors_are_accepted() {
+        use nav_catalog::pinned;
+        for mode in [NavMode::Full, NavMode::Map, NavMode::Head, NavMode::Feet] {
+            let mut p = nav_catalog::payload(&format!("{mode:?}"));
+            assert!(pinned(&p));
+            p.mirrors[0].url.push_str(".other");
+            assert!(!pinned(&p));
+        }
+    }
+    #[test]
+    fn switching_or_removing_navigation_preserves_other_features() {
+        use crate::domain::mod_processing::RequestedFeatureGroups;
+        let doc = serde_json::json!({"feature_groups":[
+            {"id":"d2rnav_full","recipe_version":1,"fingerprint":"4.0.0-zhCN-Full"},
+            {"id":"party_loot","recipe_version":4,"fingerprint":crate::domain::mod_processing::PARTY_LOOT_FINGERPRINT}
+        ]});
+        for mode in [NavMode::Off, NavMode::Map, NavMode::Head, NavMode::Feet] {
+            let requested = RequestedFeatureGroups::with_navigation(
+                Some(false),
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+                None,
+                Some(mode),
+            )
+            .unwrap();
+            let (recipe, _) = super::super::rebuild::recipe(&doc, requested).unwrap();
+            assert_eq!(recipe.nav_mode, Some(mode));
+            assert!(recipe.party_loot);
+            assert_eq!(
+                recipe.generator_value().contains("d2rnav"),
+                mode != NavMode::Off
+            );
+        }
+    }
+    #[test]
+    #[ignore = "Requires D2RNAV_PACKAGES, D2RHUB_MOD_PROCESSOR and D2RHUB_LIGHTWEIGHT_GAME_ROOT"]
+    fn release_navigation_matrix() {
+        use crate::application::task_runtime::{TaskRequest, TaskRuntime};
+        use crate::domain::mod_processing::{GeneratorReport, RequestedFeatureGroups};
+        let packages = PathBuf::from(std::env::var("D2RNAV_PACKAGES").unwrap());
+        let game = PathBuf::from(std::env::var("D2RHUB_LIGHTWEIGHT_GAME_ROOT").unwrap());
+        let exe = std::env::var("D2RHUB_MOD_PROCESSOR").unwrap();
+        for (mode, source) in [
+            (NavMode::Full, "BoHub"),
+            (NavMode::Head, "LiteHub"),
+            (NavMode::Feet, "jcy"),
+            (NavMode::Map, "NullHub"),
+        ] {
+            let label = format!("{mode:?}");
+            let asset = nav_catalog::payload(&label);
+            let zip = packages.join(format!("D2RNav-{}-zhCN-{label}.zip", asset.version));
+            downloads::verify(&zip, &asset).unwrap();
+            let runtime = TaskRuntime::new(4);
+            let task = runtime
+                .begin(TaskRequest::new("mod-resource-install"))
+                .unwrap();
+            let stage = TemporaryDirectory::create(
+                std::env::temp_dir().join(format!("nav-test-{}", uuid::Uuid::new_v4())),
+            )
+            .unwrap();
+            let (stage, dir) = unpack(
+                stage,
+                &zip,
+                &task,
+                &label,
+                &asset.version,
+                &crate::mod_resources::game_version(&game).unwrap(),
+            )
+            .unwrap();
+            let inventory = std::env::var_os("D2RHUB_NAV_INVENTORY");
+            let all = inventory.is_some();
+            let features = RequestedFeatureGroups::with_navigation(
+                Some(all),
+                Some(all || mode == NavMode::Head),
+                Some(all),
+                Some(all),
+                Some(all),
+                Some(all),
+                Some(all),
+                Some(all),
+                Some(mode),
+            )
+            .unwrap();
+            let mut command = std::process::Command::new(&exe);
+            command.args(["augment", "--game"]).arg(&game);
+            if let Some(preset) = inventory {
+                command
+                    .arg("--inventory-preset")
+                    .arg(preset)
+                    .args(["--areas", "all"]);
+            }
+            let output = command
+                .arg("--source")
+                .arg(game.join("mods").join(source))
+                .arg("--output")
+                .arg(stage.path())
+                .args([
+                    "--name",
+                    "NavTest",
+                    "--features",
+                    &features.generator_value(),
+                    "--nav-dir",
+                ])
+                .arg(&dir)
+                .arg("--events")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{source} {label}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: GeneratorReport = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find_map(|v| serde_json::from_value(v["report"].clone()).ok())
+                .unwrap();
+            super::super::validate_generator_output(
+                stage.path(),
+                "NavTest",
+                &report,
+                features,
+                &[],
+            )
+            .unwrap();
+            assert_eq!(
+                nav_catalog::installed(&report.feature_groups),
+                Some(asset.version.clone())
+            );
+            if all {
+                assert_eq!(report.feature_groups.len(), 9);
+            }
+            let data = stage.path().join("NavTest/NavTest.mpq/data");
+            let hud =
+                std::fs::read_to_string(data.join("global/ui/layouts/hudpanelhd.json")).unwrap();
+            assert_eq!(
+                hud.matches("NavWatchFullLayer").count(),
+                usize::from(mode != NavMode::Map)
+            );
+            assert_eq!(
+                downloads::digest(&data.join("hd/shaders/ps_ui_p.bin")).unwrap(),
+                downloads::digest(&dir.join("data/hd/shaders/ps_ui_p.bin")).unwrap()
+            );
+            eprintln!("{source} {label} OK");
+        }
+    }
+}

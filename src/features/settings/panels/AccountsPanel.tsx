@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction } from "react";
+import { useLayoutEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { Input } from "../../../components/ui/Input";
 import { ResolutionInput } from "../../../components/ui/ResolutionInput";
 import { CaptureWindowPositionButton } from "../../windowLayouts/CaptureWindowPositionButton";
@@ -130,6 +130,19 @@ export function AccountsPanel({
     windowX: "窗口 X", windowY: "窗口 Y", default: "默认", resolution: "分辨率", unlimited: "无限制",
     positionHint: "保存为新的账号位置配置", loading: "正在读取游戏配置，分辨率和帧数稍后可调整…", reload: "重新读取",
   };
+  const accountStrip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const strip = accountStrip.current;
+    const selected = strip?.querySelector<HTMLElement>('[data-selected="true"]');
+    if (!strip || !selected || strip.scrollWidth <= strip.clientWidth) return;
+    // Only move the horizontal strip. Keep the user's vertical settings position.
+    const card = selected.getBoundingClientRect();
+    const viewport = strip.getBoundingClientRect();
+    if (card.left < viewport.left || card.right > viewport.right) {
+      strip.scrollLeft += card.left - viewport.left - (viewport.width - card.width) / 2;
+    }
+  }, [selectedAccountId, accounts.length]);
+
   const gameSubTabs = GAME_SETTINGS_TABS;
   const gameSettingsError = gameSettingsLoadError
     ? describeGameSettingsLoadError(gameSettingsLoadError, en)
@@ -140,7 +153,7 @@ export function AccountsPanel({
     <div className="spatial-panel py-10 text-center text-sm text-text-muted" data-i18n-skip>{copy.empty}</div>
   ) : (
     <div className="grid grid-cols-[230px_minmax(0,1fr)] max-[880px]:grid-cols-1 gap-4">
-      <div className="space-y-2 max-[880px]:flex max-[880px]:gap-2 max-[880px]:space-y-0 max-[880px]:overflow-x-auto">
+      <div ref={accountStrip} className="account-settings-strip space-y-2 max-[880px]:flex max-[880px]:gap-2 max-[880px]:space-y-0 max-[880px]:overflow-x-auto">
         {accounts.map(a => {
           const active = a.id === selectedAccountId;
           const overrideEnabled = !!a.has_customized_settings;
@@ -163,7 +176,7 @@ export function AccountsPanel({
                 }}
                 className="absolute inset-0 z-0 rounded-[inherit] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
               />
-              <div className="settings-account-name account-option-name pointer-events-none relative z-[1]"><span className="truncate">{a.display_name || a.id}</span></div>
+              <div className="settings-account-name account-option-name pointer-events-none relative z-[1]"><span className="truncate" title={a.display_name || a.id}>{a.display_name || a.id}</span></div>
               <div className="account-option-meta pointer-events-none relative z-[1]">
                 <span className="hig-badge hig-badge-neutral">{en ? ({ CN: "China", KR: "Asia", NA: "Americas", EU: "Europe", Global: "Global" } as Record<string, string>)[a.region || "CN"] || a.region : accountRegionLabel(a.region)}</span>
                 <span className={a.auth_mode === "token" ? "hig-badge hig-badge-violet" : "hig-badge hig-badge-blue"}>

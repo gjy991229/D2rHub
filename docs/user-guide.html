@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="zh-CN" data-theme="sand">
 <head>
-  <meta name="d2rhub-version" content="0.9.125">
+  <meta name="d2rhub-version" content="1.0.0">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark light">
@@ -407,7 +407,7 @@
 <div class="shell">
   <aside class="sidebar guide-sidebar">
     <div id="guideNav">
-      <div class="brand"><div class="brand-mark">D2</div><div><strong>D2RHub</strong><span>QUICK START · v0.9.125</span></div></div>
+      <div class="brand"><div class="brand-mark">D2</div><div><strong>D2RHub</strong><span>QUICK START · v1.0.0</span></div></div>
       <div class="nav-title">你想做什么</div>
       <a class="nav-link" href="#guide-multi">打开多个游戏账号</a>
       <a class="nav-link" href="#guide-audio">自动记录刷图与掉落</a>
@@ -420,7 +420,7 @@
     <div id="referenceNav">
     <div class="brand">
       <div class="brand-mark">D2</div>
-      <div><strong>D2RHub</strong><span>USER MANUAL · v0.9.125</span></div>
+      <div><strong>D2RHub</strong><span>USER MANUAL · v1.0.0</span></div>
     </div>
     <nav id="nav">
       <div class="nav-title">开始</div>
@@ -486,11 +486,11 @@
 
     <header class="hero" id="overview">
       <p class="eyebrow">CURRENT MANUAL · 2026-11-08</p>
-      <h1>D2RHub v0.9.125<br>使用手册</h1>
+      <h1>D2RHub v1.0.0<br>使用手册</h1>
       <p class="lede">当前版本：视觉资源仅用于拼房跟随，默认不下载，应用跟随模式时确认下载，也可在下载页手动下载。计时按游戏进程累计，主城和主界面暂停，历史时间直接汇总。OCR 仅用于拼房跟随。旧声纹成品通过 Hub 启动时尝试自动升级到 r8；原始加工来源缺失时，请在 Mod 管理中选择来源同名重做。识别设置可选择计时显示格式。主城暂停保留累计值，启动时等待进入游戏。下方旧版场景分段、TZ 和地区 OCR 的说明不适用于本测试版。</p>
-      <p class="lede">本手册适用于 v0.9.125，覆盖正常 / 纯净模式、双客户端、多账号认证、Mod 加工、自动跟房与分房、识别统计和悬浮窗。</p>
+      <p class="lede">本手册适用于 v1.0.0，覆盖正常 / 纯净模式、双客户端、多账号认证、Mod 加工、自动跟房与分房、识别统计和悬浮窗。</p>
       <div class="meta-row">
-        <span class="badge accent">适用版本 v0.9.125</span>
+        <span class="badge accent">适用版本 v1.0.0</span>
         <span class="badge">Windows 11</span>
         <span class="badge">Audio Telemetry</span>
         <span class="badge">本地数据</span>
@@ -617,6 +617,7 @@
     <section id="launch">
       <p class="eyebrow">04 · LAUNCH</p>
       <h2>启动方案与进程控制</h2>
+      <p><strong>迷你面板</strong>　点击账号行的 Mod 名称即可切换。选择“全部账号”时会修改账号默认 Mod。选择启动方案后，改动仅用于该账号的下一次启动请求，选“原版”可临时停用 Mod。单独启动一个账号不会清除其他账号的临时选择。选择“恢复方案”或切换方案可取消临时选择。正在运行的游戏不会被修改。</p>
       <ul>
         <li><strong>单账号：</strong>点击账号卡片的启动按钮。</li>
         <li><strong>启动全部：</strong>按当前账号顺序依次处理所有可启动账号。</li>
@@ -771,6 +772,8 @@
       <p>游戏设置新增字幕、NPC 问候字幕、单声道、始终奔跑、镜头震动、技能快捷键显示、手柄摇杆交换与独立武器绑定，以及队友、名称、载入开启、居中、房名密码等地图开关。新增项只在该账号实际配置含明确的 0/1 或布尔值时显示，保留原数值/布尔类型。未知设置和枚举暂不开放，保存时保留原值。</p>
     </section>
     <section id="scene-shortcuts">
+      <h2>D2RNav 导航与怪物标记</h2>
+      <p>在 Mod 加工中选择全屏、小地图、头顶或脚下。加工时只下载选中的简中资源包，并校验摘要与游戏构建。可在 Mod 库查看更新提示。更新或切换模式时，请保留未经加工的原始 Mod。导航包会覆盖同路径着色器，原 Mod 依赖这些着色器的显示效果可能改变。</p>
       <h2>场景重开</h2>
       <p>在 Mod 加工中勾选“场景重开”，可单独加工，也可与局内房间工具、双 Esc 或声纹组合。需在 <strong>A3、崔凡克或 A4 小站处重开或创房</strong>；本模块通过游戏原生小站及房间消息链执行，无需图像识别或 OCR。</p>
       <p>加载加工后的 Mod，使用游戏当前绑定的帮助键触发下一局地狱；与局内房间工具组合时，也可在上述小站处创建房间。模块会替换高清帮助页，原页备份在成品 .mpq 目录的 <code>d2rhub-scene-shortcuts-original-help.json</code>，不修改键位。房名、密码与递增规则仍由自动跟房配置决定。</p>
@@ -936,7 +939,7 @@
 
     </div>
     <footer class="footer">
-      D2RHub v0.9.125 · 非 Blizzard Entertainment 官方项目。Diablo、Diablo II: Resurrected 与 Battle.net 为其各自权利人的商标。
+      D2RHub v1.0.0 · 非 Blizzard Entertainment 官方项目。Diablo、Diablo II: Resurrected 与 Battle.net 为其各自权利人的商标。
     </footer>
   </main>
 </div>

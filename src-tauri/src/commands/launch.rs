@@ -1,3 +1,24 @@
+mod battle_net;
+#[cfg(test)]
+pub(super) use battle_net::settle_game_attempt;
+mod direct;
+mod game_process;
+mod login;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+use battle_net::{
+    battle_net_game_directory_warning, battle_net_launch_argument, cancel_with_cleanup,
+    failure_cleanup_with_auth_sync,
+};
+use battle_net::{launch_single_bnet_only, reopen_battle_net_after_launch};
+use direct::launch_game_client;
+#[cfg(test)]
+use direct::steam_game_arguments;
+#[cfg(test)]
+use login::LaunchBackgroundTask;
+use login::{spawn_mutex_removal, wait_for_game_login, LaunchedAccountGame, MutexRemovalState};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -21,44 +42,13 @@ use crate::domain::account::{AuthMode, ClientEdition};
 use crate::domain::config::GlobalConfig;
 use crate::domain::window_layout::{LayoutTarget, WindowLayout};
 use crate::error::AppError;
+use crate::infrastructure::process::BattleNetProcesses;
 use crate::infrastructure::system::{LaunchProcessGuard, LaunchProgress, SystemGameWindowPort};
 use crate::launch_context::{
     account_game_executable_identity, ContextPurpose, HostRuntimeLease, LaunchContext,
 };
 use crate::state::{AccountLifecycleLease, SharedState};
 use crate::token_registry_change::{WebTokenChangeMonitor, WEB_TOKEN_VALUE_NAME};
-
-const LOGIN_KEY_SEND_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
-
-// Battle.net decides which installation to start. Identify the game by the new PID,
-// then carry its actual executable through all subsequent process guards.
-fn newly_started_battle_net_game(
-    before_pids: &[u32],
-    games: &[(u32, Option<PathBuf>)],
-    configured_executable: &Path,
-) -> Option<(u32, PathBuf)> {
-    games
-        .iter()
-        .find(|(pid, _)| !before_pids.contains(pid))
-        .map(|(pid, executable)| {
-            (
-                *pid,
-                executable
-                    .clone()
-                    .unwrap_or_else(|| configured_executable.to_path_buf()),
-            )
-        })
-}
-
-fn battle_net_game_directory_warning(actual: &Path, configured: &Path) -> Option<String> {
-    (!crate::infrastructure::system::executable_paths_match(actual, configured)).then(|| {
-        format!(
-            "当前战网运行的游戏目录与软件配置目录不一致，建议统一战网游戏目录，保持单游戏目录统一，不需要多份游戏目录。实际游戏目录：{}；软件配置目录：{}。本次启动将继续。",
-            actual.parent().unwrap_or(actual).display(),
-            configured.parent().unwrap_or(configured).display(),
-        )
-    })
-}
 
 /// 启动进度详情
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,12 +72,6 @@ pub(crate) enum LaunchTaskRetryPayload {
         #[serde(default)]
         session_id: Option<String>,
     },
-}
-
-#[derive(Default)]
-struct BnetPreparationOptions<'a> {
-    meta_override: Option<&'a AccountMeta>,
-    preserved_default_mod_args: Option<&'a str>,
 }
 
 struct LaunchExecutionOptions {
@@ -402,40 +386,6 @@ impl WindowGeometryRequest {
     }
 }
 
-const MUTEX_NAME: &str = "DiabloII Check For Other Instances";
-
-/// 2026年6月 暴雪更新后常规进程数为7，未来若卡在等待登录需修改此阈值
-const BNET_LOGIN_PROCESS_COUNT_THRESHOLD: usize = 7;
-
-fn battle_net_launch_argument(product_code: &str) -> String {
-    format!(r#"--exec="launch {product_code}""#)
-}
-
-fn spawn_battle_net_launch_command(
-    battle_net_path: &str,
-    product_code: &str,
-) -> std::io::Result<std::process::Child> {
-    let launch_argument = battle_net_launch_argument(product_code);
-    let mut command = Command::new(battle_net_path);
-
-    #[cfg(windows)]
-    {
-        // Battle.net parses this switch from the raw Windows command line and expects the
-        // value, rather than the complete argument, to be quoted: --exec="launch OSI".
-        use std::os::windows::process::CommandExt;
-        command.raw_arg(&launch_argument);
-    }
-
-    #[cfg(not(windows))]
-    command.arg(&launch_argument);
-
-    command.spawn()
-}
-
-fn launch_login_is_ready(login_signal_ready: bool, mutex_closed: bool) -> bool {
-    login_signal_ready && mutex_closed
-}
-
 fn battle_net_account_to_keep<'a>(
     configured_account_id: Option<&str>,
     results: &'a [LaunchResult],
@@ -458,118 +408,6 @@ fn battle_net_account_to_keep<'a>(
                 && result.d2r_pid.is_some()
         })
         .map(|result| result.account_id.as_str())
-}
-
-#[derive(Default)]
-struct MutexRemovalState {
-    closed: std::sync::atomic::AtomicBool,
-    found_once: std::sync::atomic::AtomicBool,
-    last_error: std::sync::Mutex<Option<String>>,
-}
-
-impl MutexRemovalState {
-    fn record_found(&self) {
-        self.found_once.store(true, Ordering::SeqCst);
-    }
-
-    fn record_error(&self, error: impl Into<String>) {
-        if let Ok(mut last_error) = self.last_error.lock() {
-            *last_error = Some(error.into());
-        }
-    }
-
-    fn confirm_closed(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-    }
-
-    fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
-    }
-
-    fn diagnostics(&self) -> String {
-        if self.is_closed() {
-            return "已清除".to_string();
-        }
-        let last_error = self.last_error.lock().ok().and_then(|error| error.clone());
-        if !self.found_once.load(Ordering::SeqCst) {
-            return last_error
-                .map(|error| format!("未检测到 (最近错误: {error})"))
-                .unwrap_or_else(|| "未检测到".to_string());
-        }
-        last_error
-            .map(|error| format!("已检测到但未能确认清除 ({error})"))
-            .unwrap_or_else(|| "已检测到但未能确认清除".to_string())
-    }
-}
-
-// Abort on every return path, including when the parent launch future is dropped.
-struct LaunchBackgroundTask(tokio::task::JoinHandle<()>);
-impl LaunchBackgroundTask {
-    fn abort(&self) {
-        self.0.abort();
-    }
-}
-impl Drop for LaunchBackgroundTask {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-fn spawn_mutex_removal(
-    state: &SharedState,
-    cancellation_ticket: CancellationTicket,
-    pid: u32,
-    executable: &Path,
-    mutex_state: std::sync::Arc<MutexRemovalState>,
-) -> LaunchBackgroundTask {
-    let state_clone = state.clone();
-    let process = crate::infrastructure::system::LaunchProcessGuard::capture(pid, executable);
-    LaunchBackgroundTask(tokio::spawn(async move {
-        let mut closed_at_least_once = false;
-        for _ in 0..120 {
-            if is_cancelled(&state_clone, cancellation_ticket)
-                || !process.as_ref().is_some_and(|process| process.is_running())
-            {
-                break;
-            }
-            match crate::infrastructure::system::find_mutex_handle(pid, MUTEX_NAME) {
-                Ok(Some(hid)) => {
-                    mutex_state.record_found();
-                    match crate::infrastructure::system::close_handle(pid, &hid) {
-                        Ok(()) => {
-                            closed_at_least_once = true;
-                            match crate::infrastructure::system::find_mutex_handle(pid, MUTEX_NAME)
-                            {
-                                Ok(None) => {
-                                    mutex_state.confirm_closed();
-                                    break;
-                                }
-                                Ok(Some(_)) => {
-                                    mutex_state.record_error("关闭后仍检测到互斥句柄");
-                                }
-                                Err(error) => {
-                                    mutex_state
-                                        .record_error(format!("确认互斥句柄清除失败: {error}"));
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            mutex_state.record_error(error.to_string());
-                        }
-                    }
-                }
-                Ok(None) if closed_at_least_once => {
-                    mutex_state.confirm_closed();
-                    break;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    mutex_state.record_error(error.to_string());
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        }
-    }))
 }
 
 fn preflight_scheme_mod(meta: &AccountMeta, context: &LaunchContext) -> Result<(), AppError> {
@@ -828,6 +666,23 @@ fn account_path_error(account_id: &str, err: AppError) -> LaunchResult {
         success: false,
         d2r_pid: None,
         error: Some(err.to_string()),
+        mutex_killed: false,
+    }
+}
+
+/// A failed command response alone does not reach the dashboard's event log.
+fn failed_before_game(
+    account_id: &str,
+    error: impl ToString,
+    emit: impl FnOnce(&str, &str, &str),
+) -> LaunchResult {
+    let message = error.to_string();
+    emit("done", "error", &message);
+    LaunchResult {
+        account_id: account_id.to_owned(),
+        success: false,
+        d2r_pid: None,
+        error: Some(message),
         mutex_killed: false,
     }
 }
@@ -1113,85 +968,6 @@ pub(crate) fn preflight_account_meta(
     Ok(())
 }
 
-/// Terminate only Battle.net processes owned by this installation profile.
-/// `/T` includes descendants of the matched process without claiming unrelated Agent.exe trees.
-async fn failure_cleanup_with_auth_sync(
-    emit: impl Fn(&str, &str, &str),
-    config: &GlobalConfig,
-    context: &LaunchContext,
-    account_id: &str,
-    preserved_default_mod_args: Option<&str>,
-    reason: &str,
-) -> LaunchResult {
-    emit(
-        "cleanup",
-        "running",
-        &format!("{reason}，正在关闭战网并检查认证状态..."),
-    );
-    let config = config.clone();
-    let context = context.clone();
-    let account = account_id.to_owned();
-    let default_mod = preserved_default_mod_args.map(str::to_owned);
-    let sync = tokio::task::spawn_blocking(move || {
-        let path = context.battle_net_executable().map_err(|e| e.to_string())?;
-        crate::infrastructure::system::close_bnet_for_auth_sync(path)?;
-        let dir = checked_account_dir(&config, &account)
-            .map_err(|res| res.error.unwrap_or_else(|| "账号目录不可用".into()))?;
-        // 在暂存目录校验本次实际导出的 UnifiedAuth，失败时保留原账号快照。
-        match default_mod.as_deref() {
-            Some(args) => {
-                crate::commands::account::sync_back_to_account_preserving_mod(&dir, &config, args)
-            }
-            None => crate::commands::account::sync_back_to_account(&dir, &config),
-        }
-        .map_err(|e| e.to_string())
-    })
-    .await;
-    match sync {
-        Ok(Ok(())) => crate::logger::log_msg(
-            "INFO",
-            "Launch",
-            &format!("[Account {account_id}] 认证状态已回写"),
-        ),
-        Ok(Err(e)) => crate::logger::log_msg(
-            "WARN",
-            "Launch",
-            &format!("[Account {account_id}] 认证状态未回写: {e}"),
-        ),
-        Err(e) => crate::logger::log_msg(
-            "WARN",
-            "Launch",
-            &format!("[Account {account_id}] 清理线程异常: {e}"),
-        ),
-    }
-    emit("done", "error", reason);
-    LaunchResult {
-        account_id: account_id.to_string(),
-        success: false,
-        d2r_pid: None,
-        error: Some(reason.to_owned()),
-        mutex_killed: false,
-    }
-}
-
-async fn cancel_with_cleanup(
-    emit: impl Fn(&str, &str, &str),
-    config: &GlobalConfig,
-    context: &LaunchContext,
-    account_id: &str,
-    preserved_default_mod_args: Option<&str>,
-) -> LaunchResult {
-    failure_cleanup_with_auth_sync(
-        emit,
-        config,
-        context,
-        account_id,
-        preserved_default_mod_args,
-        "启动已被用户取消",
-    )
-    .await
-}
-
 // ── 一键启动 ──
 
 /// 只启动战网（不走游戏、互斥、连接等后续步骤）
@@ -1215,9 +991,9 @@ async fn launch_battle_net_only_task(
     account_ids: Vec<String>,
     retry_of: Option<u64>,
 ) -> Result<Vec<LaunchResult>, AppError> {
+    let cancellation_ticket = state.multi_instance().facade().cancellation_ticket();
     crate::mod_catalog::recover_before_launch(state.inner(), &app)
         .map_err(AppError::ConfigReadError)?;
-    let cancellation_ticket = state.multi_instance().facade().cancellation_ticket();
     let cancel_state = state.inner().clone();
     let retry_payload = serde_json::to_string(&LaunchTaskRetryPayload::BattleNetOnly {
         account_ids: account_ids.clone(),
@@ -1241,7 +1017,11 @@ async fn launch_battle_net_only_task(
         .begin(request)
         .map_err(|error| AppError::Unknown(error.to_string()))?;
     let completion_state = state.inner().clone();
-    let result = launch_battle_net_only_impl(app, state, account_ids, cancellation_ticket).await;
+    let result = LaunchProgress::in_task(
+        task.task_id(),
+        launch_battle_net_only_impl(app, state, account_ids, cancellation_ticket),
+    )
+    .await;
     completion_state
         .multi_instance()
         .facade()
@@ -1390,510 +1170,6 @@ async fn launch_battle_net_only_impl(
     Ok(results)
 }
 
-async fn prepare_bnet_environment(
-    app: &tauri::AppHandle,
-    config: &GlobalConfig,
-    state: &SharedState,
-    cancellation_ticket: CancellationTicket,
-    account_id: &str,
-    wait_login: bool,
-    options: BnetPreparationOptions<'_>,
-) -> Result<(LaunchContext, GlobalConfig), LaunchResult> {
-    let repaired_config =
-        crate::commands::global_config::detection::repair_auxiliary_path(state, app, false)
-            .map_err(|error| account_path_error(account_id, error))?;
-    let mut effective_config = config.clone();
-    effective_config.app_data_roaming_bnet_path = repaired_config.app_data_roaming_bnet_path;
-    let config = &effective_config;
-    let BnetPreparationOptions {
-        meta_override,
-        preserved_default_mod_args,
-    } = options;
-    // Resolve the complete account context before any process, file, or registry mutation.
-    let meta = match meta_override {
-        Some(meta) => meta.clone(),
-        None => AccountManager::load_meta(&config.accounts_dir, account_id)
-            .map_err(|error| account_path_error(account_id, error))?,
-    };
-    let auth_mode = AuthMode::parse(meta.auth_mode.as_deref())
-        .map_err(|error| account_path_error(account_id, error.into()))?;
-    if auth_mode != AuthMode::BattleNet {
-        return Err(account_path_error(
-            account_id,
-            AppError::ConfigReadError("Token 认证账号不能进入 Battle.net 启动流程".to_string()),
-        ));
-    }
-    let purpose = if wait_login {
-        ContextPurpose::BattleNetOnly
-    } else {
-        ContextPurpose::LaunchGame
-    };
-    let context = LaunchContext::for_account(config, &meta, purpose)
-        .map_err(|error| account_path_error(account_id, error))?;
-    let battle_net_path = context
-        .battle_net_executable()
-        .map_err(|error| account_path_error(account_id, error))?
-        .to_string_lossy()
-        .to_string();
-    let saved_games_path = context.installation.saved_games_directory.clone();
-    let battle_net_config_game_key = context.edition.battle_net_config_game_key;
-    let has_customized_settings = meta.has_customized_settings;
-    let mod_args = meta.mod_args.clone();
-
-    let emit = |step: &str, status: &str, msg: &str| {
-        crate::logger::log_msg(
-            "INFO",
-            "Launch",
-            &format!("[Account {}] [{}] [{}]: {}", account_id, step, status, msg),
-        );
-        let _ = app.emit(
-            "launch-progress",
-            LaunchProgress::new(account_id, step, status, msg),
-        );
-    };
-
-    let cancelled = || -> LaunchResult {
-        LaunchResult {
-            account_id: account_id.to_string(),
-            success: false,
-            d2r_pid: None,
-            error: Some("启动已被用户取消".to_string()),
-            mutex_killed: false,
-        }
-    };
-
-    // ── Step 1: 环境清理 ──
-    emit("clean", "running", "正在清理战网和 Agent 进程...");
-    let clean_res = tokio::task::spawn_blocking(|| {
-        crate::commands::utils::kill_processes_by_name(&["Battle.net.exe", "Agent.exe"])
-    })
-    .await;
-
-    match clean_res {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            let message = format!("清理共享进程失败: {error}");
-            emit("clean", "error", &message);
-            return Err(LaunchResult {
-                account_id: account_id.to_string(),
-                success: false,
-                d2r_pid: None,
-                error: Some(message),
-                mutex_killed: false,
-            });
-        }
-        Err(error) => {
-            let message = format!("清理环境线程异常: {error}");
-            emit("clean", "error", &message);
-            return Err(LaunchResult {
-                account_id: account_id.to_string(),
-                success: false,
-                d2r_pid: None,
-                error: Some(message),
-                mutex_killed: false,
-            });
-        }
-    }
-
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    emit("clean", "ok", "环境已清理");
-
-    if is_cancelled(state, cancellation_ticket) {
-        emit("done", "error", "已取消");
-        return Err(cancelled());
-    }
-
-    // ── Step 2: 配置覆盖 ──
-    emit("copy", "running", "正在覆盖配置文件...");
-
-    let accounts_dir = config.accounts_dir.clone();
-    let app_data_roaming_bnet_path = config.app_data_roaming_bnet_path.clone();
-    let account_id_str = account_id.to_string();
-    let snapshot_meta = meta.clone();
-    let snapshot_edition = context.installation.edition;
-
-    let copy_res = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
-        let account_dir = AccountManager::account_dir_checked(&accounts_dir, &account_id_str)
-            .map_err(|e| e.to_string())?;
-        let mut optional_warning = None;
-
-        let snapshot =
-            resolve_account_runtime_snapshot(&account_dir, &snapshot_meta, snapshot_edition)
-                .map_err(|error| format!("解析账号运行时快照失败: {error}"))?;
-
-        // 2.1 精确替换 Battle.net Roaming 配置
-        let bnet_dst = Path::new(&app_data_roaming_bnet_path);
-        replace_bnet_roaming_snapshot(&snapshot.bnet_directory, bnet_dst)
-            .map_err(|error| error.to_string())?;
-
-        // 2.2 导入注册表（已初始化账号必须成功，否则战网无法自动登录）
-        match snapshot.registry {
-            RegistrySnapshotPath::Json(json_path) => {
-                // JSON 恢复函数在验证完整快照后自行清空并写入，调用方不得重复预清空。
-                crate::commands::account::restore_registry_from_json(&json_path)
-                    .map_err(|e| format!("恢复注册表失败: {e}"))?;
-            }
-            RegistrySnapshotPath::LegacyReg(reg_path) => {
-                let reg_bytes =
-                    std::fs::read(&reg_path).map_err(|e| format!("读取注册表文件失败: {e}"))?;
-                if reg_bytes.is_empty() {
-                    return Err("注册表文件为空，导入被拒绝".to_string());
-                }
-                let reg_content = decode_reg_file(&reg_bytes).ok_or_else(|| {
-                    "注册表文件编码无法识别（需 UTF-8 或 UTF-16LE），导入被拒绝".to_string()
-                })?;
-                validate_legacy_reg_sections(&reg_content)?;
-                clear_unified_auth_registry_strict().map_err(|error| error.to_string())?;
-                let output = silent_cmd("reg")
-                    .args(["import", &reg_path.to_string_lossy()])
-                    .output()
-                    .map_err(|e| format!("执行 reg import 失败: {e}"))?;
-                if !output.status.success() {
-                    let import_error = format!(
-                        "reg import 返回非零退出码: {}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                    return match clear_unified_auth_registry_strict() {
-                        Ok(()) => Err(import_error),
-                        Err(cleanup_error) => Err(format!(
-                            "{import_error}；清理部分导入也失败: {cleanup_error}"
-                        )),
-                    };
-                }
-            }
-        }
-
-        // 2.3 覆盖 Settings.json
-        if wait_login && has_customized_settings {
-            match saved_games_path.as_deref() {
-                Some(saved_games_path) => {
-                    if let Err(error) =
-                        copy_account_settings_to_system(&account_dir, saved_games_path)
-                    {
-                        optional_warning = Some(format!(
-                            "独立 Settings.json 覆盖失败，已继续使用系统配置: {error}"
-                        ));
-                    }
-                }
-                None => {
-                    optional_warning =
-                        Some("未配置可用的存档目录，已跳过独立 Settings.json 覆盖".to_string());
-                }
-            }
-        } else if wait_login {
-            crate::logger::log_msg(
-                "INFO",
-                "Launch",
-                &format!(
-                    "[Account {}] 使用系统 Settings.json，跳过账号画质配置覆盖",
-                    account_id_str
-                ),
-            );
-        }
-
-        let bnet_config_path = bnet_dst.join("Battle.net.config");
-
-        // 2.3.5 注入 Mod 参数
-        if bnet_config_path.exists() {
-            update_mod_args(&bnet_config_path, battle_net_config_game_key, &mod_args)
-                .map_err(|error| format!("注入 Mod 参数失败: {error}"))?;
-        }
-
-        // 2.4 强制确保 SingleInstance
-        if let Err(e) = crate::commands::account::enforce_single_instance(&bnet_config_path) {
-            crate::logger::log_msg(
-                "WARN",
-                "Launch",
-                &format!(
-                    "[Account {}] SingleInstance 校验失败: {}",
-                    account_id_str, e
-                ),
-            );
-        }
-
-        Ok(optional_warning)
-    })
-    .await;
-
-    match copy_res {
-        Ok(Ok(optional_warning)) => {
-            if let Some(warning) = optional_warning {
-                emit("copy", "warning", &warning);
-            }
-            emit("copy", "ok", "配置文件覆盖完成");
-        }
-        Ok(Err(e)) => {
-            emit("copy", "error", &e);
-            return Err(LaunchResult {
-                account_id: account_id.to_string(),
-                success: false,
-                d2r_pid: None,
-                error: Some(e),
-                mutex_killed: false,
-            });
-        }
-        Err(_) => {
-            let msg = "执行配置覆盖线程异常".to_string();
-            emit("copy", "error", &msg);
-            return Err(LaunchResult {
-                account_id: account_id.to_string(),
-                success: false,
-                d2r_pid: None,
-                error: Some(msg),
-                mutex_killed: false,
-            });
-        }
-    }
-
-    if is_cancelled(state, cancellation_ticket) {
-        emit("done", "error", "已取消");
-        return Err(cancelled());
-    }
-
-    // ── Step 3: 启动战网并等待登录 ──
-    emit("launch", "running", "正在启动战网客户端...");
-
-    // 基础安全校验：确保路径指向预期的可执行文件
-    if !battle_net_path.to_lowercase().ends_with("battle.net.exe") {
-        let msg = format!("战网路径异常，预期 Battle.net.exe: {}", battle_net_path);
-        emit("launch", "error", &msg);
-        return Err(LaunchResult {
-            account_id: account_id.to_string(),
-            success: false,
-            d2r_pid: None,
-            error: Some(msg),
-            mutex_killed: false,
-        });
-    }
-    let battle_net_spawn_path = battle_net_path.clone();
-    let spawn_res =
-        tokio::task::spawn_blocking(move || Command::new(&battle_net_spawn_path).spawn()).await;
-
-    match spawn_res {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => {
-            let msg = format!("启动战网失败: {}", e);
-            emit("launch", "error", &msg);
-            return Err(LaunchResult {
-                account_id: account_id.to_string(),
-                success: false,
-                d2r_pid: None,
-                error: Some(msg),
-                mutex_killed: false,
-            });
-        }
-        Err(_) => {
-            let msg = "启动战网线程异常".to_string();
-            emit("launch", "error", &msg);
-            return Err(LaunchResult {
-                account_id: account_id.to_string(),
-                success: false,
-                d2r_pid: None,
-                error: Some(msg),
-                mutex_killed: false,
-            });
-        }
-    }
-
-    if !wait_login {
-        // 游戏新进程启动前由 launch_single 主循环重复检查并强杀 Agent.exe
-        emit("launch", "ok", "战网客户端已启动，进入进程与 Agent 监控...");
-    } else {
-        let mut bnet_ready = false;
-        for i in 1..=60 {
-            if is_cancelled(state, cancellation_ticket) {
-                return Err(cancel_with_cleanup(
-                    emit,
-                    config,
-                    &context,
-                    account_id,
-                    preserved_default_mod_args,
-                )
-                .await);
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            let count =
-                crate::infrastructure::system::count_bnet_processes_for_path(&battle_net_path);
-            if count >= BNET_LOGIN_PROCESS_COUNT_THRESHOLD {
-                bnet_ready = true;
-                emit(
-                    "launch",
-                    "ok",
-                    &format!("战网已登录 ({}s, {}进程)", i, count),
-                );
-                break;
-            }
-            if i % 5 == 0 {
-                emit(
-                    "launch",
-                    "running",
-                    &format!("等待战网登录... ({}s, {}进程)", i, count),
-                );
-            }
-        }
-        if !bnet_ready {
-            emit("launch", "warning", "未检测到战网登录，但战网已启动");
-        } else {
-            // 登录成功，立即回写 token 快照作为检查点
-            // 后续无论游戏崩溃、用户取消、还是进程被杀，至少保留一份刚登录时的有效 token
-            emit("checkpoint", "running", "登录成功，保存认证检查点...");
-            let account_dir = checked_account_dir(config, account_id)?;
-            let config_clone = config.clone();
-            let account_dir_clone = account_dir.clone();
-            let sync_res = tokio::task::spawn_blocking(move || {
-                crate::commands::account::sync_back_to_account(&account_dir_clone, &config_clone)
-            })
-            .await;
-            match sync_res {
-                Ok(Ok(())) => {
-                    emit("checkpoint", "ok", "认证检查点已保存");
-                }
-                Ok(Err(e)) => {
-                    emit(
-                        "checkpoint",
-                        "warning",
-                        &format!("保存认证检查点失败: {}", e),
-                    );
-                }
-                Err(_) => {
-                    emit("checkpoint", "warning", "保存认证检查点线程异常");
-                }
-            }
-        }
-    }
-
-    if is_cancelled(state, cancellation_ticket) {
-        return Err(cancel_with_cleanup(
-            emit,
-            config,
-            &context,
-            account_id,
-            preserved_default_mod_args,
-        )
-        .await);
-    }
-
-    // 收尾必须从本次实际恢复到的目录读取，避免自动修复路径后仍使用旧配置。
-    Ok((context, effective_config))
-}
-
-async fn launch_single_bnet_only(
-    app: &tauri::AppHandle,
-    config: &GlobalConfig,
-    state: &SharedState,
-    cancellation_ticket: CancellationTicket,
-    account_id: &str,
-) -> LaunchResult {
-    let emit = |step: &str, status: &str, msg: &str| {
-        crate::logger::log_msg(
-            "INFO",
-            "Launch",
-            &format!("[Account {}] [{}] [{}]: {}", account_id, step, status, msg),
-        );
-        let _ = app.emit(
-            "launch-progress",
-            LaunchProgress::new(account_id, step, status, msg),
-        );
-    };
-
-    let (_, effective_config) = match prepare_bnet_environment(
-        app,
-        config,
-        state,
-        cancellation_ticket,
-        account_id,
-        true,
-        BnetPreparationOptions::default(),
-    )
-    .await
-    {
-        Ok(prepared) => prepared,
-        Err(res) => return res,
-    };
-    let config = &effective_config;
-
-    // Step 4: 回写最新认证状态（战网登录后 token 可能已刷新）
-    emit("cleanup", "running", "正在回写认证状态...");
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let account_dir = match checked_account_dir(config, account_id) {
-        Ok(dir) => dir,
-        Err(res) => return res,
-    };
-
-    let config_clone = config.clone();
-    let account_dir_clone = account_dir.clone();
-    let sync_res = tokio::task::spawn_blocking(move || {
-        crate::commands::account::sync_back_to_account(&account_dir_clone, &config_clone)
-    })
-    .await;
-
-    match sync_res {
-        Ok(Ok(())) => {
-            emit("cleanup", "ok", "认证状态已同步");
-        }
-        Ok(Err(e)) => {
-            emit("cleanup", "warning", &format!("回写状态失败: {}", e));
-        }
-        Err(_) => {
-            emit("cleanup", "warning", "回写状态线程异常");
-        }
-    }
-
-    emit("done", "ok", "战网启动完成（仅启动战网）");
-    LaunchResult {
-        account_id: account_id.to_string(),
-        success: true,
-        d2r_pid: None,
-        error: None,
-        mutex_killed: false,
-    }
-}
-
-async fn reopen_battle_net_after_launch<'a>(
-    app: &tauri::AppHandle,
-    config: &GlobalConfig,
-    state: &'a SharedState,
-    cancellation_ticket: CancellationTicket,
-    account_id: &str,
-    host_runtime_lease: &mut Option<HostRuntimeLease<'a>>,
-) -> LaunchResult {
-    // The game's lifecycle lease has been released. Reacquire it and revalidate
-    // the saved account before restoring shared Battle.net files and registry.
-    let _account_lease = match AccountLifecycleLease::try_acquire(state, account_id) {
-        Ok(lease) => lease,
-        Err(error) => return account_path_error(account_id, error),
-    };
-    if let Err(error) = preflight_accounts(
-        config,
-        &[account_id.to_string()],
-        ContextPurpose::BattleNetOnly,
-    ) {
-        return account_path_error(account_id, error);
-    }
-    // A batch consisting entirely of existing windows has not acquired the
-    // host lease yet; reopening Battle.net still needs exclusive ownership.
-    if host_runtime_lease.is_none() {
-        match HostRuntimeLease::try_acquire_for_launch(state.as_ref()) {
-            Ok(lease) => *host_runtime_lease = Some(lease),
-            Err(error) => return account_path_error(account_id, error),
-        }
-    }
-    if is_cancelled(state, cancellation_ticket) {
-        return account_path_error(account_id, AppError::Unknown("启动已被用户取消".into()));
-    }
-
-    let _ = app.emit(
-        "launch-progress",
-        LaunchProgress::new(
-            account_id,
-            "keep-battle-net",
-            "running",
-            "多开流程已完成，正在重新打开所选账号的战网...",
-        ),
-    );
-    launch_single_bnet_only(app, config, state, cancellation_ticket, account_id).await
-}
-
 /// 一键启动选中的账号列表
 /// 逐个串行启动：一个账号完整走完（清理→覆盖→启动战网→游戏→清互斥→连接→关战网）
 /// 再开始下一个。两个账号之间留 2 秒缓冲。
@@ -1909,7 +1185,44 @@ pub async fn launch_accounts(
         .launch_admission
         .try_lock()
         .map_err(|_| AppError::ConfigReadError("另一个启动任务正在执行".into()))?;
-    launch_accounts_task(app, state, account_ids, entries, None, None).await
+    launch_accounts_task(
+        app,
+        state,
+        account_ids,
+        entries,
+        None,
+        None,
+        LaunchPreflight::new(&shared),
+    )
+    .await
+}
+
+/// Capture cancellation at admission, before scheme preparation and recovery.
+/// Warnings become events only once the task exists and has an ID.
+pub(super) struct LaunchPreflight {
+    pub(super) once_mods: std::collections::HashMap<String, String>,
+    ticket: CancellationTicket,
+    warnings: Vec<(String, &'static str, String)>,
+}
+
+impl LaunchPreflight {
+    fn new(state: &SharedState) -> Self {
+        Self {
+            once_mods: Default::default(),
+            ticket: state.multi_instance().facade().cancellation_ticket(),
+            warnings: Vec::new(),
+        }
+    }
+
+    pub(super) fn warn(&mut self, id: &str, step: &'static str, message: impl Into<String>) {
+        self.warnings.push((id.to_owned(), step, message.into()));
+    }
+
+    fn emit_warnings(self, mut emit: impl FnMut(LaunchProgress)) {
+        for (id, step, message) in self.warnings {
+            emit(LaunchProgress::new(&id, step, "warning", &message));
+        }
+    }
 }
 
 #[tauri::command]
@@ -1919,6 +1232,7 @@ pub(crate) async fn launch_saved_scheme(
     id: String,
     revision: u64,
     account_ids: Option<Vec<String>>,
+    mod_choices: Option<std::collections::HashMap<String, Option<String>>>,
 ) -> Result<Vec<LaunchResult>, AppError> {
     let shared = state.inner().clone();
     let _admission = shared
@@ -1926,24 +1240,29 @@ pub(crate) async fn launch_saved_scheme(
         .try_lock()
         .map_err(|_| AppError::ConfigReadError("另一个启动任务正在执行".into()))?;
     use super::launch_scheme::PreparedScheme;
+    let mut preflight = LaunchPreflight::new(&shared);
+    if let Some(choices) = mod_choices {
+        preflight.once_mods = crate::mod_catalog::launch_mod_choices(&shared, &app, &choices)
+            .map_err(AppError::ConfigReadError)?;
+    }
     match super::launch_scheme::prepare_scheme_launch(
         &app,
         &state,
         &id,
         revision,
         account_ids.as_deref(),
+        &mut preflight,
     )? {
         PreparedScheme::Defaults {
             account_ids,
             reason,
         } => {
-            launch_warning(
-                &app,
+            preflight.warn(
                 &account_ids[0],
                 "scheme",
-                &format!("方案设置未应用，按账号默认设置继续启动：{reason}"),
+                format!("方案设置未应用，按账号默认设置继续启动：{reason}"),
             );
-            launch_accounts_task(app, state, Some(account_ids), None, None, None).await
+            launch_accounts_task(app, state, Some(account_ids), None, None, None, preflight).await
         }
         PreparedScheme::Saved {
             entries,
@@ -1956,6 +1275,7 @@ pub(crate) async fn launch_saved_scheme(
                 Some(entries),
                 Some(session_id.clone()),
                 None,
+                preflight,
             )
             .await;
             if matches!(super::account::list_accounts(state.clone()), Ok(accounts) if !accounts.iter().any(|a| a.is_running))
@@ -1983,12 +1303,8 @@ pub(crate) async fn launch_saved_scheme(
     }
 }
 
-pub(super) fn launch_warning(app: &tauri::AppHandle, id: &str, step: &str, message: &str) {
-    crate::logger::log_msg("WARN", "Launch", message);
-    let _ = app.emit(
-        "launch-progress",
-        LaunchProgress::new(id, step, "warning", message),
-    );
+fn launch_warning(app: &tauri::AppHandle, id: &str, step: &str, message: &str) {
+    progress_emitter(app, id)(step, "warning", message);
 }
 
 async fn launch_accounts_task(
@@ -1998,10 +1314,11 @@ async fn launch_accounts_task(
     entries: Option<Vec<LaunchAccountEntry>>,
     session_id: Option<String>,
     retry_of: Option<u64>,
+    preflight: LaunchPreflight,
 ) -> Result<Vec<LaunchResult>, AppError> {
     crate::mod_catalog::recover_before_launch(state.inner(), &app)
         .map_err(AppError::ConfigReadError)?;
-    let cancellation_ticket = state.multi_instance().facade().cancellation_ticket();
+    let cancellation_ticket = preflight.ticket;
     let cancel_state = state.inner().clone();
     let retry_payload = serde_json::to_string(&LaunchTaskRetryPayload::Accounts {
         session_id: session_id.clone(),
@@ -2009,6 +1326,16 @@ async fn launch_accounts_task(
         entries: entries.clone(),
     })
     .map_err(|error| AppError::Unknown(format!("创建任务重试数据失败: {error}")))?;
+    // A retry should use the saved recipe. Only modify this invocation after serializing it.
+    let mut entries = entries;
+    if let Some(items) = entries.as_mut() {
+        super::launch_scheme::apply_once_mods(items, &preflight.once_mods)?;
+    }
+    let once_mods = preflight
+        .once_mods
+        .keys()
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
     let mut request = TaskRequest::new("account-launch")
         .with_conflict_key("host-runtime-launch")
         .with_retry_payload(retry_payload)
@@ -2028,14 +1355,22 @@ async fn launch_accounts_task(
         .map_err(|error| AppError::Unknown(error.to_string()))?;
     let completion_state = state.inner().clone();
     let events = app.clone();
-    let result = launch_accounts_impl(
-        app,
-        state,
-        account_ids,
-        entries,
-        session_id.as_deref(),
-        cancellation_ticket,
-    )
+    let result = LaunchProgress::in_task(task.task_id(), async {
+        preflight.emit_warnings(|event| {
+            crate::logger::log_msg("WARN", "Launch", &event.message);
+            let _ = app.emit("launch-progress", event);
+        });
+        launch_accounts_impl(
+            app,
+            state,
+            account_ids,
+            entries,
+            session_id.as_deref(),
+            cancellation_ticket,
+            &once_mods,
+        )
+        .await
+    })
     .await;
     if let Ok(results) = &result {
         for result in results {
@@ -2080,6 +1415,7 @@ pub(crate) async fn retry_launch_task(
                 entries,
                 session_id,
                 Some(retry_of),
+                LaunchPreflight::new(&shared),
             )
             .await
         }
@@ -2093,6 +1429,7 @@ async fn launch_accounts_impl(
     entries: Option<Vec<LaunchAccountEntry>>,
     session_id: Option<&str>,
     cancellation_ticket: CancellationTicket,
+    once_mods: &std::collections::HashSet<String>,
 ) -> Result<Vec<LaunchResult>, AppError> {
     let plan = LaunchBatchPlan::from_request(account_ids, entries)?;
     if plan.is_empty() {
@@ -2112,6 +1449,10 @@ async fn launch_accounts_impl(
     crate::hub_mod_settings::synchronize_installed(state.inner());
     if config.rune_audio_enabled {
         for account_id in account_ids {
+            // A one-shot selection must not trigger a persistent Mod upgrade.
+            if once_mods.contains(account_id) {
+                continue;
+            }
             let Ok(original) = AccountManager::load_meta(&config.accounts_dir, account_id) else {
                 continue;
             };
@@ -2216,7 +1557,11 @@ async fn launch_accounts_impl(
         let meta = match AccountManager::load_meta(&config.accounts_dir, account_id) {
             Ok(meta) => meta,
             Err(error) => {
-                results.push(account_path_error(account_id, error));
+                results.push(failed_before_game(
+                    account_id,
+                    error,
+                    progress_emitter(&app, account_id),
+                ));
                 continue;
             }
         };
@@ -2224,6 +1569,16 @@ async fn launch_accounts_impl(
             plan.override_for(account_id).map(|_| meta.mod_args.clone());
         let layout_target = layout_plan.as_ref().and_then(|layout| layout.target(&meta));
         let effective = resolve_launch_entry(&config, &plan, &meta, layout_target.is_some());
+        if once_mods.contains(account_id) {
+            if let Err(error) = &effective {
+                results.push(failed_before_game(
+                    account_id,
+                    error,
+                    progress_emitter(&app, account_id),
+                ));
+                continue;
+            }
+        }
         let (meta, graphics_override) = effective.unwrap_or_else(|error| {
             launch_warning(
                 &app,
@@ -2348,20 +1703,14 @@ async fn launch_accounts_impl(
 
         // 必须确认 WEB_TOKEN 变化并清除互斥句柄，失败或超时停止队列。
         if !can_continue && i + 1 < total {
-            let (queue_message, remaining_error) = if success {
-                ("互斥句柄未清除，后续账号暂停启动", "互斥句柄未清除，已暂停")
-            } else {
-                (
-                    "当前账号启动失败，后续账号暂停启动",
-                    "前序账号启动失败，已暂停",
-                )
-            };
+            let (queue_message, remaining_error) =
+                stopped_queue_messages(is_cancelled(&state, cancellation_ticket), success);
             let _ = app.emit(
                 "launch-progress",
                 LaunchProgress::new(account_id, "queue", "warning", queue_message),
             );
             for remaining in &account_ids[i + 1..] {
-                emit_cancelled(&app, remaining);
+                progress_emitter(&app, remaining)("done", "error", remaining_error);
                 results.push(LaunchResult {
                     account_id: remaining.to_string(),
                     success: false,
@@ -2452,6 +1801,19 @@ async fn launch_accounts_impl(
     Ok(results)
 }
 
+fn stopped_queue_messages(cancelled: bool, success: bool) -> (&'static str, &'static str) {
+    if cancelled {
+        ("已取消后续账号启动", "启动已被用户取消")
+    } else if success {
+        ("互斥句柄未清除，后续账号暂停启动", "互斥句柄未清除，已暂停")
+    } else {
+        (
+            "当前账号启动失败，后续账号暂停启动",
+            "前序账号启动失败，已暂停",
+        )
+    }
+}
+
 fn emit_cancelled(app: &tauri::AppHandle, account_id: &str) {
     crate::logger::log_msg(
         "INFO",
@@ -2462,84 +1824,6 @@ fn emit_cancelled(app: &tauri::AppHandle, account_id: &str) {
         "launch-progress",
         LaunchProgress::new(account_id, "done", "error", "已取消"),
     );
-}
-
-struct LaunchedAccountGame<'a> {
-    account_id: &'a str,
-    pid: u32,
-    process: Option<LaunchProcessGuard>,
-}
-
-impl<'a> LaunchedAccountGame<'a> {
-    fn capture(account_id: &'a str, pid: u32, executable: &Path) -> Self {
-        Self {
-            account_id,
-            pid,
-            process: LaunchProcessGuard::capture(pid, executable),
-        }
-    }
-
-    fn check_running(&self, instances: &InstanceRegistry) -> Result<(), &'static str> {
-        if let Some(process) = &self.process {
-            if process.is_running() {
-                return Ok(());
-            }
-            if process.has_exited() {
-                instances.remove_if_pid(self.account_id, self.pid);
-            }
-        }
-        Err("原游戏进程已退出或无法确认存活，已停止启动队列")
-    }
-
-    async fn finish(
-        self,
-        state: &SharedState,
-        cancellation_ticket: CancellationTicket,
-        accounts_dir: &str,
-        mutex_state: &MutexRemovalState,
-        emit: impl Fn(&str, &str, &str),
-        on_success: impl FnOnce(),
-    ) -> LaunchResult {
-        let accounts_dir = accounts_dir.to_owned();
-        let account_id = self.account_id.to_owned();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(mut meta) = AccountManager::load_meta(&accounts_dir, &account_id) {
-                meta.last_launched_at = Some(chrono::Utc::now().to_rfc3339());
-                let _ = AccountManager::save_meta(&accounts_dir, &meta);
-            }
-        })
-        .await;
-
-        if let Err(error) = self.check_running(state.multi_instance().instances()) {
-            emit("done", "error", error);
-            return LaunchResult {
-                account_id: self.account_id.to_owned(),
-                success: false,
-                d2r_pid: None,
-                error: Some(error.to_owned()),
-                mutex_killed: false,
-            };
-        }
-
-        if is_cancelled(state, cancellation_ticket) {
-            return LaunchResult {
-                account_id: self.account_id.to_owned(),
-                success: false,
-                d2r_pid: Some(self.pid),
-                error: Some("已取消".into()),
-                mutex_killed: mutex_state.is_closed(),
-            };
-        }
-        on_success();
-        emit("done", "ok", "启动完成");
-        LaunchResult {
-            account_id: self.account_id.to_owned(),
-            success: true,
-            d2r_pid: Some(self.pid),
-            error: None,
-            mutex_killed: mutex_state.is_closed(),
-        }
-    }
 }
 
 /// Runs one account launch. `memory_trim` stays a separate `&mut` borrow that
@@ -2556,31 +1840,20 @@ async fn launch_single(
     #[cfg(target_os = "windows")]
     memory_trim: &mut crate::infrastructure::memory_trim::BatchMemoryTrim,
 ) -> LaunchResult {
-    let LaunchExecutionOptions {
-        persist_position_changes,
-        preserved_default_mod_args,
-        graphics_override,
-        layout_target,
-    } = options;
-    let emit = |step: &str, status: &str, msg: &str| {
-        crate::logger::log_msg(
-            "INFO",
-            "Launch",
-            &format!("[Account {}] [{}] [{}]: {}", account_id, step, status, msg),
-        );
-        let _ = app.emit(
-            "launch-progress",
-            LaunchProgress::new(account_id, step, status, msg),
-        );
-    };
-
     let preflight_context =
         match LaunchContext::for_account(config, &meta, ContextPurpose::LaunchGame) {
             Ok(context) => context,
-            Err(error) => return account_path_error(account_id, error),
+            Err(error) => {
+                return failed_before_game(account_id, error, progress_emitter(app, account_id))
+            }
         };
 
     if preflight_context.auth_mode != AuthMode::BattleNet {
+        let LaunchExecutionOptions {
+            graphics_override,
+            layout_target,
+            ..
+        } = options;
         return launch_game_client(
             app,
             config,
@@ -2599,1140 +1872,39 @@ async fn launch_single(
         .await;
     }
 
-    let (context, effective_config) = match prepare_bnet_environment(
+    battle_net::launch_bnet_game(
         app,
         config,
         state,
         cancellation_ticket,
         account_id,
-        false,
-        BnetPreparationOptions {
-            meta_override: Some(&meta),
-            preserved_default_mod_args: preserved_default_mod_args.as_deref(),
-        },
-    )
-    .await
-    {
-        Ok(prepared) => prepared,
-        Err(result) => return result,
-    };
-    let config = &effective_config;
-    let _settings_override = prepare_launch_settings(
-        config,
-        &context,
-        &meta,
-        graphics_override.as_ref(),
-        layout_target,
-        emit,
-    );
-    let product_code = context.edition.battle_net_launch_product;
-    let battle_net_path = match context.battle_net_executable() {
-        Ok(path) => path.to_string_lossy().to_string(),
-        Err(error) => return account_path_error(account_id, error),
-    };
-    let expected_game_path = context.installation.game_executable.clone();
-
-    let mut token_change_monitor = None;
-
-    // ── Step 4: 记录当前 D2R 进程快照 ──
-    let before_pids = crate::infrastructure::system::snapshot_processes("D2R.exe".to_string());
-
-    // ── Step 5 & 6: 发送游戏启动指令并等待新 D2R 进程 ──
-    emit("game", "running", "正在启动游戏进程...");
-
-    let mut locked_agent_pid: Option<u32> = None;
-    let mut first_agent_killed = false;
-    let mut agent_locked_at: Option<std::time::Instant> = None;
-    let mut last_launch_sent: Option<std::time::Instant> = None;
-    let mut last_launch_error: Option<String> = None;
-    let mut d2r_pid_opt: Option<u32> = None;
-    let mut actual_game_path = expected_game_path.clone();
-    let mut sys = sysinfo::System::new(); // 优化：复用 System 实例以提高效率
-                                          // 跟踪已尝试 kill 的 Agent PID，避免重复日志洪水
-    let mut killed_agent_pids: std::collections::HashSet<u32> = std::collections::HashSet::new();
-
-    let wait_start = std::time::Instant::now();
-    let timeout_secs = 60;
-
-    while wait_start.elapsed().as_secs() < timeout_secs {
-        if is_cancelled(state, cancellation_ticket) {
-            return cancel_with_cleanup(
-                emit,
-                config,
-                &context,
-                account_id,
-                preserved_default_mod_args.as_deref(),
-            )
-            .await;
-        }
-
-        struct SysStatus {
-            agent_pids: Vec<u32>,
-            bnet_count: usize,
-            d2r_games: Vec<(u32, Option<PathBuf>)>,
-        }
-
-        let monitored_bnet_path = battle_net_path.clone();
-        let (status, sys_ret) = tokio::task::spawn_blocking(move || {
-            sys.refresh_processes(sysinfo::ProcessesToUpdate::All);
-
-            let mut agent_pids = Vec::new();
-            let mut bnet_count = 0;
-            let mut d2r_games = Vec::new();
-
-            for (pid, proc) in sys.processes() {
-                let name = proc.name().to_string_lossy();
-                if name.eq_ignore_ascii_case("Agent.exe") {
-                    agent_pids.push(pid.as_u32());
-                } else if name.eq_ignore_ascii_case("Battle.net.exe") {
-                    if proc.exe().is_some_and(|actual| {
-                        crate::infrastructure::system::executable_paths_match(
-                            actual,
-                            Path::new(&monitored_bnet_path),
-                        )
-                    }) {
-                        bnet_count += 1;
-                    }
-                } else if name.eq_ignore_ascii_case("D2R.exe") {
-                    d2r_games.push((pid.as_u32(), proc.exe().map(Path::to_path_buf)));
-                }
-            }
-
-            (
-                SysStatus {
-                    agent_pids,
-                    bnet_count,
-                    d2r_games,
-                },
-                sys,
-            )
-        })
-        .await
-        .unwrap_or((
-            SysStatus {
-                agent_pids: Vec::new(),
-                bnet_count: 0,
-                d2r_games: Vec::new(),
-            },
-            sysinfo::System::new(),
-        ));
-        sys = sys_ret;
-
-        // 1. 以新增游戏进程为准；目录不一致仅警告，不阻断启动。
-        if let Some((pid, executable)) =
-            newly_started_battle_net_game(&before_pids, &status.d2r_games, &expected_game_path)
-        {
-            d2r_pid_opt = Some(pid);
-            actual_game_path = executable;
-            if let Some(warning) =
-                battle_net_game_directory_warning(&actual_game_path, &expected_game_path)
-            {
-                emit("game", "warning", &warning);
-            }
-            break;
-        }
-
-        // 2. 检测 Agent.exe 进程并锁定 (模式3跳过)
-        if config.agent_mode != 3 && !first_agent_killed {
-            if let Some(pid) = locked_agent_pid {
-                if !status.agent_pids.contains(&pid) {
-                    locked_agent_pid = None;
-                    agent_locked_at = None;
-                }
-            }
-            if locked_agent_pid.is_none() {
-                if let Some(&first_pid) = status.agent_pids.first() {
-                    locked_agent_pid = Some(first_pid);
-                    agent_locked_at = Some(std::time::Instant::now());
-                    emit(
-                        "game",
-                        "running",
-                        &format!("已锁定战网 Agent 进程 (PID: {})", first_pid),
-                    );
-                }
-            }
-        }
-
-        // 3. Agent 杀一次逻辑：根据多开模式决定何时杀 (模式3跳过)
-        if config.agent_mode != 3 {
-            if !first_agent_killed {
-                if let Some(agent_pid) = locked_agent_pid {
-                    let should_kill = match config.agent_mode {
-                        2 => status.bnet_count >= config.agent_threshold as usize,
-                        _ => {
-                            // 模式1 (默认): 从 Agent 被锁定起等待 agent_delay_secs 秒
-                            agent_locked_at
-                                .map(|t| t.elapsed().as_secs_f64() >= config.agent_delay_secs)
-                                .unwrap_or(false)
-                        }
-                    };
-                    if should_kill {
-                        let agent_pid_copy = agent_pid;
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _ = silent_cmd("taskkill")
-                                .args(["/F", "/PID", &agent_pid_copy.to_string()])
-                                .output();
-                        })
-                        .await;
-                        first_agent_killed = true;
-                        locked_agent_pid = None; // Reset
-                        if config.agent_mode == 1 {
-                            emit(
-                                "game",
-                                "running",
-                                &format!(
-                                    "Agent 存活 {}s 后已终止 (PID: {})",
-                                    config.agent_delay_secs, agent_pid
-                                ),
-                            );
-                        } else {
-                            emit(
-                                "game",
-                                "running",
-                                &format!(
-                                    "战网进程数达到 {} (≥{})，已终止 Agent (PID: {})",
-                                    status.bnet_count, config.agent_threshold, agent_pid
-                                ),
-                            );
-                        }
-                    }
-                }
-            } else {
-                // 后续追着杀：查到就秒杀（每次都执行 taskkill，仅首次 emit 日志）
-                for &pid in &status.agent_pids {
-                    let first_seen = killed_agent_pids.insert(pid);
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let _ = silent_cmd("taskkill")
-                            .args(["/F", "/PID", &pid.to_string()])
-                            .output();
-                    })
-                    .await;
-                    if first_seen {
-                        emit(
-                            "game",
-                            "running",
-                            &format!("检测到新生 Agent 进程，已立即秒杀 (PID: {})", pid),
-                        );
-                    }
-                }
-            }
-        }
-
-        // 4. 判断 Battle.net.exe 数量是否大于 5，只有大于 5 才发送游戏启动指令
-        if status.bnet_count > 5 {
-            let should_send = match last_launch_sent {
-                None => true,
-                Some(last) => last.elapsed() >= std::time::Duration::from_secs(5),
-            };
-
-            if should_send {
-                if token_change_monitor.is_none() {
-                    token_change_monitor = Some(
-                        match WebTokenChangeMonitor::capture(
-                            &context.token_registry_path(),
-                            account_id,
-                            2,
-                        ) {
-                            Ok(monitor) => monitor,
-                            Err(error) => return account_path_error(account_id, error),
-                        },
-                    );
-                    emit(
-                        "connect",
-                        "running",
-                        "已在战网启动游戏前建立 WEB_TOKEN 基线",
-                    );
-                }
-                let battle_net_path = battle_net_path.clone();
-                emit(
-                    "game",
-                    "running",
-                    &format!(
-                        "战网进程数达到 {} (>5)，正在发送游戏启动指令 ({})...",
-                        status.bnet_count, product_code
-                    ),
-                );
-                let launch_result = tokio::task::spawn_blocking(move || {
-                    spawn_battle_net_launch_command(&battle_net_path, product_code)
-                })
-                .await;
-                match launch_result {
-                    Ok(Ok(_child)) => {
-                        last_launch_error = None;
-                        emit(
-                            "game",
-                            "running",
-                            &format!("已向战网提交游戏启动指令 ({})", product_code),
-                        );
-                    }
-                    Ok(Err(error)) => {
-                        let message = format!("发送游戏启动指令失败: {error}");
-                        last_launch_error = Some(message.clone());
-                        emit("game", "warning", &message);
-                    }
-                    Err(error) => {
-                        let message = format!("发送游戏启动指令线程异常: {error}");
-                        last_launch_error = Some(message.clone());
-                        emit("game", "warning", &message);
-                    }
-                }
-                last_launch_sent = Some(std::time::Instant::now());
-            }
-        } else {
-            if last_launch_sent.is_none() {
-                emit(
-                    "game",
-                    "running",
-                    &format!(
-                        "等待战网客户端加载... (当前战网进程数: {})",
-                        status.bnet_count
-                    ),
-                );
-            }
-        }
-
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-
-    let d2r_pid = match d2r_pid_opt {
-        Some(pid) => {
-            emit("game", "ok", &format!("游戏进程已启动 (PID: {})", pid));
-            track_launched_process(
-                app,
-                state,
-                config,
-                account_id,
-                pid,
-                &meta.mod_args,
-                &actual_game_path,
-            );
-            crate::audio_mod::emit_runtime_compatibility_warning(
-                app,
-                state,
-                config,
-                &meta,
-                pid,
-                &meta.mod_args,
-            );
-            // 将游戏窗口标题改为账号昵称，并调整窗口位置（如已配置）。
-            // 方案覆盖不允许反向污染账号默认位置，因此关闭位置轮询写回。
-            {
-                let win_x = meta.window_x;
-                let win_y = meta.window_y;
-                // 延迟重试 + 位置持续轮询
-                let pid_copy = pid;
-                let accounts_dir = config.accounts_dir.clone();
-                let account_id_owned = account_id.to_string();
-                let state_for_position = state.clone();
-                let separate_taskbar_icon = config.separate_game_taskbar_icons;
-                let app_user_model_id = format!("D2RHub.Account.{account_id}");
-                let app_for_window = app.clone();
-                let account_id_for_window = account_id.to_string();
-                let layout_executable = actual_game_path.clone();
-                let geometry_request = WindowGeometryRequest::capture(config, account_id);
-                tokio::task::spawn_blocking(move || {
-                    let Some(process) = crate::infrastructure::system::LaunchProcessGuard::capture(
-                        pid_copy,
-                        &layout_executable,
-                    ) else {
-                        return;
-                    };
-                    // Phase 1: 10 次重试重命名 + 初始定位
-                    let mut taskbar_configured = !separate_taskbar_icon;
-                    let mut taskbar_error = None;
-                    for _ in 0..10 {
-                        std::thread::sleep(std::time::Duration::from_millis(800));
-                        if !process.is_running() {
-                            return;
-                        }
-                        let windows = SystemGameWindowPort;
-                        let _ = refresh_launch_window_title(
-                            state_for_position.multi_instance().instances(),
-                            &accounts_dir,
-                            &account_id_owned,
-                            pid_copy,
-                            |title| windows.rename(pid_copy, title),
-                        );
-                        if !taskbar_configured {
-                            match windows.set_taskbar_identity(pid_copy, &app_user_model_id) {
-                                Ok(()) => taskbar_configured = true,
-                                Err(error) => taskbar_error = Some(error),
-                            }
-                        }
-                        if (layout_target.is_none() && (win_x.is_none() || win_y.is_none()))
-                            || state_for_position
-                                .multi_instance()
-                                .instances()
-                                .initial_window_geometry_superseded(&account_id_owned, pid_copy)
-                            || !geometry_request.is_current(&state_for_position)
-                        {
-                            continue;
-                        }
-                        let calibrated_target = layout_target.map(|rect| {
-                            geometry_request.calibrated_target(&state_for_position, rect)
-                        });
-                        state_for_position
-                            .multi_instance()
-                            .instances()
-                            .apply_initial_window_geometry(&account_id_owned, pid_copy, || {
-                                if let Some(rect) = calibrated_target {
-                                    crate::infrastructure::game_layout_windows::apply_for_pid(
-                                        pid_copy,
-                                        &layout_executable,
-                                        rect,
-                                    );
-                                } else if let (Some(x), Some(y)) = (win_x, win_y) {
-                                    windows.move_to(pid_copy, WindowPosition { x, y });
-                                }
-                            });
-                    }
-                    if !taskbar_configured {
-                        let message = taskbar_error
-                            .unwrap_or_else(|| "游戏窗口任务栏独立分组设置失败".to_string());
-                        crate::logger::log_msg(
-                            "WARN",
-                            "Launch",
-                            &format!("[Account {account_id_for_window}] {message}"),
-                        );
-                        let _ = app_for_window.emit(
-                            "launch-progress",
-                            LaunchProgress::new(
-                                &account_id_for_window,
-                                "window",
-                                "warning",
-                                &message,
-                            ),
-                        );
-                    }
-                    if !persist_position_changes {
-                        return;
-                    }
-                    // Phase 2: 默认启动时轮询窗口位置，拖动停止后反向写入账号配置
-                    let mut last_pos: Option<(i32, i32)> = None;
-                    loop {
-                        std::thread::sleep(std::time::Duration::from_secs(3));
-                        if !process.is_running()
-                            || state_for_position
-                                .multi_instance()
-                                .instances()
-                                .pid_for(&account_id_owned)
-                                != Some(pid_copy)
-                            || state_for_position
-                                .multi_instance()
-                                .instances()
-                                .initial_window_geometry_superseded(&account_id_owned, pid_copy)
-                        {
-                            break;
-                        }
-                        let windows = SystemGameWindowPort;
-                        if let Some(position) = windows.position(pid_copy) {
-                            let pos = (position.x, position.y);
-                            // 过滤最小化时的异常坐标（Windows 对最小化窗口返回 ~-32000）
-                            if pos.0 > -10000 && pos.1 > -10000 && last_pos != Some(pos) {
-                                // 只有真正落盘后才更新 last_pos；租约忙时保留旧值，
-                                // 下一轮会在启动事务释放账号租约后自动重试。
-                                if persist_window_position(
-                                    &state_for_position,
-                                    &accounts_dir,
-                                    &account_id_owned,
-                                    pos,
-                                ) {
-                                    last_pos = Some(pos);
-                                }
-                            }
-                        }
-                    }
-                });
-            }
-            pid
-        }
-        None => {
-            if is_cancelled(state, cancellation_ticket) {
-                return cancel_with_cleanup(
-                    emit,
-                    config,
-                    &context,
-                    account_id,
-                    preserved_default_mod_args.as_deref(),
-                )
-                .await;
-            }
-            let error = last_launch_error.unwrap_or_else(|| "等待游戏进程启动超时".to_string());
-            emit("game", "error", &error);
-            return failure_cleanup_with_auth_sync(
-                emit,
-                config,
-                &context,
-                account_id,
-                preserved_default_mod_args.as_deref(),
-                &error,
-            )
-            .await;
-        }
-    };
-
-    if is_cancelled(state, cancellation_ticket) {
-        return cancel_with_cleanup(
-            emit,
-            config,
-            &context,
-            account_id,
-            preserved_default_mod_args.as_deref(),
-        )
-        .await;
-    }
-
-    let game = LaunchedAccountGame::capture(account_id, d2r_pid, &actual_game_path);
-
-    #[cfg(target_os = "windows")]
-    let pending_memory_trim = crate::infrastructure::memory_trim::PendingMemoryTrim::prepare(
-        config,
-        &actual_game_path,
-        account_id,
-        d2r_pid,
-    );
-
-    // 延迟 2 秒发送登录按键，达到该模式的变化次数后停止。
-    let d2r_started_at = std::time::Instant::now();
-
-    // ── 杀 Mutex ──
-    let mutex_state = std::sync::Arc::new(MutexRemovalState::default());
-    let mutex_task = spawn_mutex_removal(
-        state,
-        cancellation_ticket,
-        d2r_pid,
-        &actual_game_path,
-        mutex_state.clone(),
-    );
-
-    emit(
-        "connect",
-        "running",
-        "等待 WEB_TOKEN 两次实际变化（首次刷新不放行）...",
-    );
-    emit("mutex", "running", "后台清除互斥句柄中（必须成功）...");
-    let Some(monitor) = token_change_monitor.as_ref() else {
-        mutex_task.abort();
-        return account_path_error(
-            account_id,
-            AppError::RegistryError("未建立启动前 WEB_TOKEN 基线，已停止队列".into()),
-        );
-    };
-    let readiness = wait_for_game_login(
-        state,
-        cancellation_ticket,
-        &game,
-        Some(monitor),
-        &mutex_state,
-        d2r_started_at,
-        emit,
-    )
-    .await;
-    mutex_task.abort();
-    if is_cancelled(state, cancellation_ticket) {
-        return cancel_with_cleanup(
-            emit,
-            config,
-            &context,
-            account_id,
-            preserved_default_mod_args.as_deref(),
-        )
-        .await;
-    }
-    if let Err(error) = readiness {
-        emit("done", "error", &error);
-        return LaunchResult {
-            account_id: account_id.to_string(),
-            success: false,
-            d2r_pid: Some(d2r_pid),
-            error: Some(error),
-            mutex_killed: mutex_state.is_closed(),
-        };
-    }
-
-    // ── Step 9: 优雅关闭战网 → 等待退出 → 回写最新状态 ──
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let graceful = crate::infrastructure::system::graceful_kill_bnet(30);
-    if !graceful {
-        emit("cleanup", "warning", "战网未能优雅关闭，已回退强制关闭");
-    }
-    emit("cleanup", "running", "正在回写最新认证状态...");
-
-    let account_dir = match checked_account_dir(config, account_id) {
-        Ok(dir) => dir,
-        Err(res) => return res,
-    };
-    let config_clone = config.clone();
-    let account_dir_clone = account_dir.clone();
-    let preserved_default_mod_args = preserved_default_mod_args.clone();
-    let sync_res =
-        tokio::task::spawn_blocking(move || match preserved_default_mod_args.as_deref() {
-            Some(default_mod_args) => {
-                crate::commands::account::sync_back_to_account_preserving_mod(
-                    &account_dir_clone,
-                    &config_clone,
-                    default_mod_args,
-                )
-            }
-            None => {
-                crate::commands::account::sync_back_to_account(&account_dir_clone, &config_clone)
-            }
-        })
-        .await;
-
-    let sync_error = match sync_res {
-        Ok(Ok(())) => {
-            emit("cleanup", "ok", "战网已关闭，状态已同步");
-            None
-        }
-        Ok(Err(e)) => Some(format!("回写认证状态失败，已停止队列: {e}")),
-        Err(_) => Some("回写认证状态线程异常，已停止队列".to_string()),
-    };
-    if let Some(error) = sync_error {
-        emit("cleanup", "error", &error);
-        emit("done", "error", &error);
-        return LaunchResult {
-            account_id: account_id.to_string(),
-            success: false,
-            d2r_pid: Some(d2r_pid),
-            error: Some(error),
-            mutex_killed: mutex_state.is_closed(),
-        };
-    }
-
-    game.finish(
-        state,
-        cancellation_ticket,
-        &config.accounts_dir,
-        &mutex_state,
-        emit,
-        || {
-            #[cfg(target_os = "windows")]
-            memory_trim.confirm(pending_memory_trim);
-        },
-    )
-    .await
-}
-
-fn prepare_token_login(
-    context: &LaunchContext,
-    meta: &AccountMeta,
-) -> Result<WebTokenChangeMonitor, AppError> {
-    let encrypted = meta
-        .token
-        .as_deref()
-        .ok_or_else(|| AppError::ConfigReadError("账号缺少 Token".into()))?;
-    let protected_bytes =
-        crate::commands::crypto::hex_decode(encrypted).map_err(AppError::ConfigReadError)?;
-    let token_registry_path = context.token_registry_path();
-    use winreg::enums::*;
-    use winreg::RegKey;
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let (key, _) = hkcu
-        .create_subkey(&token_registry_path)
-        .map_err(|error| AppError::RegistryError(format!("打开 Token 注册表路径失败: {error}")))?;
-    key.set_value("REGION", &context.region.registry_region)
-        .map_err(|error| AppError::RegistryError(format!("写入 REGION 失败: {error}")))?;
-    let locale = meta
-        .language
-        .as_deref()
-        .unwrap_or(context.region.default_locale);
-    let audio = meta
-        .voicelanguage
-        .as_deref()
-        .unwrap_or(context.region.default_locale);
-    key.set_value("LOCALE", &locale)
-        .map_err(|error| AppError::RegistryError(format!("写入 LOCALE 失败: {error}")))?;
-    key.set_value("LOCALE_AUDIO", &audio)
-        .map_err(|error| AppError::RegistryError(format!("写入 LOCALE_AUDIO 失败: {error}")))?;
-
-    let val = winreg::RegValue {
-        bytes: protected_bytes.clone(),
-        vtype: RegType::REG_BINARY,
-    };
-    key.set_raw_value(WEB_TOKEN_VALUE_NAME, &val)
-        .map_err(|error| {
-            AppError::RegistryError(format!("写入 {WEB_TOKEN_VALUE_NAME} 失败: {error}"))
-        })?;
-    Ok(WebTokenChangeMonitor::start(
-        token_registry_path,
-        protected_bytes,
-        &meta.id,
-    ))
-}
-
-async fn wait_for_game_login(
-    state: &SharedState,
-    cancellation_ticket: CancellationTicket,
-    game: &LaunchedAccountGame<'_>,
-    monitor: Option<&WebTokenChangeMonitor>,
-    mutex_state: &MutexRemovalState,
-    d2r_started_at: std::time::Instant,
-    emit: impl Fn(&str, &str, &str),
-) -> Result<(), String> {
-    let start = std::time::Instant::now();
-    let key_start = d2r_started_at + std::time::Duration::from_secs(2);
-    let key_deadline = key_start + LOGIN_KEY_SEND_WINDOW;
-    let mut next_key_send = key_start;
-    let mut change_logged = false;
-    let mut key_attempts = 0u32;
-    let mut mutex_logged = false;
-    let mut tcp_seen = false;
-    let mut next_tcp_sample = start;
-    loop {
-        if is_cancelled(state, cancellation_ticket) {
-            return Err("启动已取消".into());
-        }
-        if let Err(error) = game.check_running(state.multi_instance().instances()) {
-            return Err(error.to_owned());
-        }
-        if !tcp_seen && std::time::Instant::now() >= next_tcp_sample {
-            tcp_seen = crate::infrastructure::game_tcp::check_game_connected(game.pid);
-            next_tcp_sample = std::time::Instant::now() + std::time::Duration::from_secs(1);
-            if tcp_seen {
-                emit("connect", "running", "当前游戏 PID 已建立 TCP 1119 连接");
-            }
-        }
-        let changed = match monitor {
-            Some(token) => token.changed()?,
-            None => tcp_seen,
-        };
-        if changed && !change_logged {
-            emit(
-                "connect",
-                "ok",
-                if monitor.is_some() {
-                    "WEB_TOKEN 已达到登录变化次数，停止登录按键"
-                } else {
-                    "当前游戏已建立 TCP 1119 连接，停止登录按键"
-                },
-            );
-            change_logged = true;
-        }
-        if mutex_state.is_closed() && !mutex_logged {
-            emit("mutex", "ok", "互斥句柄已清除");
-            mutex_logged = true;
-        }
-        if launch_login_is_ready(changed, mutex_state.is_closed()) {
-            return Ok(());
-        }
-        if start.elapsed() >= std::time::Duration::from_secs(60) {
-            let token_status = monitor
-                .map(|token| {
-                    format!(
-                        "WEB_TOKEN 已变化 {}/{} 次；",
-                        token.change_count().unwrap_or_default(),
-                        token.required_changes()
-                    )
-                })
-                .unwrap_or_default();
-            return Err(format!(
-                "等待登录与互斥清除超时：{token_status}互斥句柄 {}；TCP 1119 {}；已停止队列",
-                mutex_state.diagnostics(),
-                if tcp_seen { "已观测" } else { "未观测" }
-            ));
-        }
-        let now = std::time::Instant::now();
-        if !changed && now >= next_key_send && now < key_deadline {
-            let sent = crate::infrastructure::system::send_keys_to_window(game.pid);
-            key_attempts += 1;
-            if key_attempts == 1 || key_attempts.is_multiple_of(10) {
-                emit(
-                    "connect",
-                    "running",
-                    &format!("持续发送登录按键：第 {key_attempts} 次，结果 {sent:?}"),
-                );
-            }
-            next_key_send = now + std::time::Duration::from_millis(500);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-}
-
-async fn launch_game_client(
-    app: &tauri::AppHandle,
-    config: &GlobalConfig,
-    state: &SharedState,
-    request: GameClientLaunchRequest<'_>,
-    #[cfg(target_os = "windows")]
-    memory_trim: &mut crate::infrastructure::memory_trim::BatchMemoryTrim,
-) -> LaunchResult {
-    let GameClientLaunchRequest {
-        cancellation_ticket,
-        account_id,
         meta,
-        context,
-        graphics_override,
-        layout_target,
-    } = request;
-    let emit = |step: &str, status: &str, msg: &str| {
+        options,
+        #[cfg(target_os = "windows")]
+        memory_trim,
+    )
+    .await
+}
+
+fn progress_emitter<'a>(
+    app: &'a tauri::AppHandle,
+    account_id: &'a str,
+) -> impl Fn(&str, &str, &str) + Copy + 'a {
+    move |step, status, msg| {
         crate::logger::log_msg(
-            "INFO",
+            match status {
+                "error" => "ERROR",
+                "warning" => "WARN",
+                _ => "INFO",
+            },
             "Launch",
-            &format!("[Account {}] [{}] [{}]: {}", account_id, step, status, msg),
+            &format!("[Account {account_id}] [{step}] [{status}]: {msg}"),
         );
         let _ = app.emit(
             "launch-progress",
             LaunchProgress::new(account_id, step, status, msg),
         );
-    };
-
-    let cancelled = || -> LaunchResult {
-        LaunchResult {
-            account_id: account_id.to_string(),
-            success: false,
-            d2r_pid: None,
-            error: Some("启动已被用户取消".to_string()),
-            mutex_killed: false,
-        }
-    };
-
-    emit("clean", "running", "正在清理环境变量...");
-    if is_cancelled(state, cancellation_ticket) {
-        emit("done", "error", "已取消");
-        return cancelled();
     }
-
-    emit("copy", "running", "正在准备注册表与 Settings.json...");
-    let _settings_override = prepare_launch_settings(
-        config,
-        context,
-        meta,
-        graphics_override,
-        layout_target,
-        emit,
-    );
-
-    let expected_game_path = context.installation.game_executable.clone();
-    let before_pids = crate::infrastructure::system::snapshot_processes("D2R.exe".into());
-    let args = match parse_windows_command_line(&meta.mod_args) {
-        Ok(args) => args,
-        Err(error) => return account_path_error(account_id, AppError::ConfigReadError(error)),
-    };
-    let mut steam_marker = None;
-    let token_change_monitor = if context.auth_mode == AuthMode::Steam {
-        let login = meta.steam_login.as_deref().unwrap_or_default();
-        emit(
-            "connect",
-            "running",
-            "等待目标 Steam 账号登录；如有提示，请在 Steam 窗口完成验证",
-        );
-        let marker = format!("--d2rhub-instance-{}", uuid::Uuid::new_v4());
-        let steam_args = steam_game_arguments(context.region.registry_region, args);
-        let password = match crate::infrastructure::steam_password::read(
-            &config.accounts_dir,
-            account_id,
-            login,
-        ) {
-            Ok(value) => value,
-            Err(error) => return account_path_error(account_id, error),
-        };
-        let client = match crate::infrastructure::steam::login_client(
-            &config.steam_path,
-            login,
-            &password,
-            || is_cancelled(state, cancellation_ticket),
-        )
-        .await
-        {
-            Ok(client) => client,
-            Err(error) => return account_path_error(account_id, error),
-        };
-        if is_cancelled(state, cancellation_ticket) {
-            return cancelled();
-        }
-        if let Err(error) = client.start_game(&steam_args, &marker) {
-            return account_path_error(account_id, error);
-        }
-        steam_marker = Some(marker);
-        emit(
-            "game",
-            "running",
-            "已确认 Steam 账号，正在启动暗黑 II 重制版",
-        );
-        None
-    } else {
-        let monitor = match prepare_token_login(context, meta) {
-            Ok(monitor) => monitor,
-            Err(error) => return account_path_error(account_id, error),
-        };
-        emit("connect", "running", "已以本次注入值建立 WEB_TOKEN 基线");
-        emit("game", "running", "正在直接启动 D2R.exe...");
-        if let Err(error) = Command::new(&expected_game_path)
-            .current_dir(&context.installation.game_directory)
-            .arg("-uid")
-            .arg(context.edition.token_auth_app)
-            .args(args)
-            .spawn()
-        {
-            return account_path_error(account_id, error.into());
-        }
-        Some(monitor)
-    };
-
-    // 5. 等待进程
-    let mut d2r_pid_opt: Option<u32> = None;
-    let mut sys = sysinfo::System::new();
-    let wait_start = std::time::Instant::now();
-    let timeout_secs = 60;
-
-    while wait_start.elapsed().as_secs() < timeout_secs {
-        if is_cancelled(state, cancellation_ticket) {
-            return cancelled();
-        }
-
-        let monitored_game_path = expected_game_path.clone();
-        let marker = steam_marker.clone();
-        let process_refresh = tokio::task::spawn_blocking(move || {
-            let mut refresh =
-                sysinfo::ProcessRefreshKind::new().with_exe(sysinfo::UpdateKind::OnlyIfNotSet);
-            if marker.is_some() {
-                refresh = refresh.with_cmd(sysinfo::UpdateKind::OnlyIfNotSet);
-            }
-            sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, refresh);
-            let mut pids = Vec::new();
-            for (pid, proc) in sys.processes() {
-                if proc
-                    .name()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("D2R.exe")
-                    && marker.as_ref().is_none_or(|tag| {
-                        proc.cmd()
-                            .iter()
-                            .any(|arg| arg == std::ffi::OsStr::new(tag))
-                    })
-                    && proc.exe().is_some_and(|actual| {
-                        crate::infrastructure::system::executable_paths_match(
-                            actual,
-                            &monitored_game_path,
-                        )
-                    })
-                {
-                    pids.push(pid.as_u32());
-                }
-            }
-            (pids, sys)
-        })
-        .await;
-        let (d2r_pids, sys_ret) = match process_refresh {
-            Ok(result) => result,
-            Err(error) => {
-                return LaunchResult {
-                    account_id: account_id.to_string(),
-                    success: false,
-                    d2r_pid: None,
-                    error: Some(format!("刷新游戏进程列表失败: {error}")),
-                    mutex_killed: false,
-                };
-            }
-        };
-        sys = sys_ret;
-
-        for pid in &d2r_pids {
-            if !before_pids.contains(pid) {
-                d2r_pid_opt = Some(*pid);
-                break;
-            }
-        }
-        if d2r_pid_opt.is_some() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-
-    let d2r_pid = match d2r_pid_opt {
-        Some(pid) => {
-            emit("game", "ok", &format!("游戏进程已启动 (PID: {})", pid));
-            track_launched_process(
-                app,
-                state,
-                config,
-                account_id,
-                pid,
-                &meta.mod_args,
-                &context.installation.game_executable,
-            );
-            crate::audio_mod::emit_runtime_compatibility_warning(
-                app,
-                state,
-                config,
-                meta,
-                pid,
-                &meta.mod_args,
-            );
-
-            let accounts_dir = config.accounts_dir.clone();
-            let win_x = meta.window_x;
-            let win_y = meta.window_y;
-            let pid_copy = pid;
-            let separate_taskbar_icon = config.separate_game_taskbar_icons;
-            let app_user_model_id = format!("D2RHub.Account.{account_id}");
-            let app_for_window = app.clone();
-            let account_id_for_window = account_id.to_string();
-            let layout_executable = context.installation.game_executable.clone();
-            let geometry_request = WindowGeometryRequest::capture(config, account_id);
-            let state_for_geometry = state.clone();
-            tokio::task::spawn_blocking(move || {
-                let Some(process) = crate::infrastructure::system::LaunchProcessGuard::capture(
-                    pid_copy,
-                    &layout_executable,
-                ) else {
-                    return;
-                };
-                let mut taskbar_configured = !separate_taskbar_icon;
-                let mut taskbar_error = None;
-                for _ in 0..10 {
-                    std::thread::sleep(std::time::Duration::from_millis(800));
-                    if !process.is_running() {
-                        return;
-                    }
-                    let windows = SystemGameWindowPort;
-                    let _ = refresh_launch_window_title(
-                        state_for_geometry.multi_instance().instances(),
-                        &accounts_dir,
-                        &account_id_for_window,
-                        pid_copy,
-                        |title| windows.rename(pid_copy, title),
-                    );
-                    if !taskbar_configured {
-                        match windows.set_taskbar_identity(pid_copy, &app_user_model_id) {
-                            Ok(()) => taskbar_configured = true,
-                            Err(error) => taskbar_error = Some(error),
-                        }
-                    }
-                    if (layout_target.is_none() && (win_x.is_none() || win_y.is_none()))
-                        || state_for_geometry
-                            .multi_instance()
-                            .instances()
-                            .initial_window_geometry_superseded(&account_id_for_window, pid_copy)
-                        || !geometry_request.is_current(&state_for_geometry)
-                    {
-                        continue;
-                    }
-                    let calibrated_target = layout_target
-                        .map(|rect| geometry_request.calibrated_target(&state_for_geometry, rect));
-                    state_for_geometry
-                        .multi_instance()
-                        .instances()
-                        .apply_initial_window_geometry(&account_id_for_window, pid_copy, || {
-                            if let Some(rect) = calibrated_target {
-                                crate::infrastructure::game_layout_windows::apply_for_pid(
-                                    pid_copy,
-                                    &layout_executable,
-                                    rect,
-                                );
-                            } else if let (Some(x), Some(y)) = (win_x, win_y) {
-                                windows.move_to(pid_copy, WindowPosition { x, y });
-                            }
-                        });
-                }
-                if !taskbar_configured {
-                    let message = taskbar_error
-                        .unwrap_or_else(|| "游戏窗口任务栏独立分组设置失败".to_string());
-                    crate::logger::log_msg(
-                        "WARN",
-                        "Launch",
-                        &format!("[Account {account_id_for_window}] {message}"),
-                    );
-                    let _ = app_for_window.emit(
-                        "launch-progress",
-                        LaunchProgress::new(&account_id_for_window, "window", "warning", &message),
-                    );
-                }
-            });
-            pid
-        }
-        None => {
-            emit("game", "error", "等待游戏进程启动超时");
-            return LaunchResult {
-                account_id: account_id.to_string(),
-                success: false,
-                d2r_pid: None,
-                error: Some("等待游戏进程启动超时".to_string()),
-                mutex_killed: false,
-            };
-        }
-    };
-
-    // 延迟 2 秒发送登录按键，达到该模式的变化次数后停止。
-    let d2r_started_at = std::time::Instant::now();
-
-    let game =
-        LaunchedAccountGame::capture(account_id, d2r_pid, &context.installation.game_executable);
-
-    #[cfg(target_os = "windows")]
-    let pending_memory_trim = crate::infrastructure::memory_trim::PendingMemoryTrim::prepare(
-        config,
-        &context.installation.game_executable,
-        account_id,
-        d2r_pid,
-    );
-
-    // ── 杀 Mutex ──
-    let mutex_state = std::sync::Arc::new(MutexRemovalState::default());
-    let mutex_task = spawn_mutex_removal(
-        state,
-        cancellation_ticket,
-        d2r_pid,
-        &context.installation.game_executable,
-        mutex_state.clone(),
-    );
-
-    emit("connect", "running", "等待游戏登录信号");
-    emit("mutex", "running", "后台清除互斥句柄中（必须成功）...");
-    let readiness = wait_for_game_login(
-        state,
-        cancellation_ticket,
-        &game,
-        token_change_monitor.as_ref(),
-        &mutex_state,
-        d2r_started_at,
-        emit,
-    )
-    .await;
-    mutex_task.abort();
-    if is_cancelled(state, cancellation_ticket) {
-        return cancelled();
-    }
-    if let Err(error) = readiness {
-        emit("done", "error", &error);
-        return LaunchResult {
-            account_id: account_id.to_string(),
-            success: false,
-            d2r_pid: Some(d2r_pid),
-            error: Some(error),
-            mutex_killed: mutex_state.is_closed(),
-        };
-    }
-
-    game.finish(
-        state,
-        cancellation_ticket,
-        &config.accounts_dir,
-        &mutex_state,
-        emit,
-        || {
-            #[cfg(target_os = "windows")]
-            memory_trim.confirm(pending_memory_trim);
-        },
-    )
-    .await
-}
-
-// ── 工具函数 ──
-
-// Compatibility path for existing command consumers.
-fn steam_game_arguments(region: &str, mut args: Vec<String>) -> Vec<String> {
-    if !args.iter().any(|arg| arg.eq_ignore_ascii_case("-address")) {
-        args.splice(
-            0..0,
-            [
-                "-address".into(),
-                format!("{}.actual.battle.net", region.to_ascii_lowercase()),
-            ],
-        );
-    }
-    args
 }
 
 pub(crate) use crate::domain::mod_arguments::parse_windows_command_line;
@@ -3760,743 +1932,5 @@ fn decode_reg_file(raw: &[u8]) -> Option<String> {
     } else {
         // Assume UTF-8 without BOM (or plain ASCII)
         String::from_utf8(raw.to_vec()).ok()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        apply_temporary_graphics_override_at_path, battle_net_account_to_keep,
-        battle_net_launch_argument, launch_login_is_ready, parse_windows_command_line,
-        persist_window_position, preflight_accounts, replace_bnet_roaming_snapshot,
-        unique_account_window_executable, validate_legacy_reg_sections, LaunchGraphicsOverride,
-    };
-    use crate::commands::account::{AccountManager, AccountMeta};
-    use crate::domain::config::GlobalConfig;
-    use crate::launch_context::ContextPurpose;
-    use crate::state::{AccountLifecycleLease, AppState};
-
-    #[test]
-    fn steam_forwards_bohub_arguments_with_one_region_address() {
-        let mods = "-mod BoHub -txt -assettestmode 1";
-        let expected =
-            parse_windows_command_line(&format!("-address kr.actual.battle.net {mods}")).unwrap();
-        assert_eq!(
-            super::steam_game_arguments("KR", parse_windows_command_line(mods).unwrap()),
-            expected
-        );
-        assert_eq!(
-            super::steam_game_arguments("EU", expected.clone()),
-            expected
-        );
-    }
-
-    #[test]
-    fn battle_net_game_uses_new_pid_and_actual_path_even_when_directory_differs() {
-        let configured = std::path::PathBuf::from(r"C:\configured\D2R.exe");
-        let actual = std::path::PathBuf::from(r"D:\battle-net-game\D2R.exe");
-        let games = vec![(10, Some(configured.clone())), (20, Some(actual.clone()))];
-        assert_eq!(
-            super::newly_started_battle_net_game(&[10], &games, &configured),
-            Some((20, actual.clone()))
-        );
-        let warning = super::battle_net_game_directory_warning(&actual, &configured).unwrap();
-        assert!(warning.contains("本次启动将继续"));
-        assert!(warning.contains("当前战网运行的游戏目录与软件配置目录不一致"));
-        assert!(super::battle_net_game_directory_warning(&actual, &actual).is_none());
-        assert!(super::newly_started_battle_net_game(&[10, 20], &games, &configured).is_none());
-    }
-
-    fn successful_game_launch(id: &str) -> super::LaunchResult {
-        super::LaunchResult {
-            account_id: id.into(),
-            success: true,
-            d2r_pid: Some(123),
-            error: None,
-            mutex_killed: true,
-        }
-    }
-
-    #[test]
-    fn retained_battle_net_uses_the_selected_account_even_when_it_was_not_last() {
-        let results = vec![
-            successful_game_launch("acount1"),
-            successful_game_launch("acount2"),
-        ];
-        assert_eq!(
-            battle_net_account_to_keep(Some("  ACOUNT1  "), &results, false),
-            Some("acount1")
-        );
-        assert_eq!(battle_net_account_to_keep(None, &results, false), None);
-        assert_eq!(battle_net_account_to_keep(Some(""), &results, false), None);
-        assert_eq!(
-            battle_net_account_to_keep(Some("acount3"), &results, false),
-            None
-        );
-        assert_eq!(
-            battle_net_account_to_keep(Some("acount1"), &[], false),
-            None
-        );
-    }
-
-    #[test]
-    fn retained_battle_net_is_skipped_for_cancelled_failed_or_unsafe_batches() {
-        let mut results = vec![
-            successful_game_launch("acount1"),
-            successful_game_launch("acount2"),
-        ];
-        assert_eq!(
-            battle_net_account_to_keep(Some("acount1"), &results, true),
-            None
-        );
-        results[1].success = false;
-        assert_eq!(
-            battle_net_account_to_keep(Some("acount1"), &results, false),
-            None
-        );
-        results[1].success = true;
-        results[1].mutex_killed = false;
-        assert_eq!(
-            battle_net_account_to_keep(Some("acount1"), &results, false),
-            None
-        );
-        results[1].mutex_killed = true;
-        results[0].d2r_pid = None;
-        assert_eq!(
-            battle_net_account_to_keep(Some("acount1"), &results, false),
-            None
-        );
-    }
-
-    #[test]
-    fn retained_battle_net_rechecks_auth_mode_before_restoring_the_environment() {
-        let root = temp_dir("retained_bnet_token");
-        let config = configure_global_install(&root, false);
-        save_account(&config, "acount1", "token", Some("00"));
-        let error = preflight_accounts(&config, &["acount1".into()], ContextPurpose::BattleNetOnly)
-            .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Token 认证账号不支持仅启动 Battle.net"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn dropping_launch_scope_aborts_background_mutex_worker() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let task = super::LaunchBackgroundTask(tokio::spawn(std::future::pending::<()>()));
-            let abort = task.0.abort_handle();
-            drop(task);
-            tokio::task::yield_now().await;
-            assert!(abort.is_finished());
-        });
-    }
-
-    #[test]
-    fn token_change_and_closed_mutex_are_both_required_for_launch() {
-        assert!(!launch_login_is_ready(false, false));
-        assert!(!launch_login_is_ready(false, true));
-        assert!(!launch_login_is_ready(true, false));
-        assert!(launch_login_is_ready(true, true));
-    }
-
-    #[test]
-    fn temporary_scheme_graphics_restore_the_exact_system_settings() {
-        let root = std::env::temp_dir().join(format!(
-            "d2rhub_scheme_settings_{}_{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("Settings.json");
-        let original = br#"{
-  "Screen Resolution (Windowed)": "1280x720",
-  "Framerate Cap": 60,
-  "Framerate Target": 30,
-  "VSync": true
-}"#;
-        std::fs::write(&path, original).unwrap();
-
-        {
-            let _guard = apply_temporary_graphics_override_at_path(
-                path.clone(),
-                &LaunchGraphicsOverride {
-                    game_settings: None,
-                    resolution: "2560x1440".to_string(),
-                    fps: 144,
-                },
-            )
-            .unwrap();
-            let temporary: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            assert_eq!(temporary["Screen Resolution (Windowed)"], "2560x1440");
-            assert_eq!(temporary["Framerate Cap"], 144);
-            assert_eq!(temporary["Framerate Target"], 144);
-            assert_eq!(temporary["VSync"], true);
-        }
-
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn complete_scheme_settings_replace_mutable_defaults_and_restore_exact_bytes() {
-        let root = temp_dir("complete_scheme_settings");
-        let path = root.join("Settings.json");
-        let original = br#"{"Texture Quality":0,"Master Volume":10}"#;
-        std::fs::write(&path, original).unwrap();
-        let graphics = LaunchGraphicsOverride {
-            game_settings: Some(
-                serde_json::from_value(
-                    serde_json::json!({ "Texture Quality": 3, "Master Volume": 80 }),
-                )
-                .unwrap(),
-            ),
-            resolution: "1920x1080".into(),
-            fps: 60,
-        };
-        {
-            let _guard =
-                apply_temporary_graphics_override_at_path(path.clone(), &graphics).unwrap();
-            let effective: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            assert_eq!(effective["Texture Quality"], 3);
-            assert_eq!(effective["Master Volume"], 80);
-            assert_eq!(effective["Framerate Cap"], 60);
-        }
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn layout_game_resolution_is_temporary_and_preserves_fps_intent() {
-        let root = temp_dir("layout_window_settings");
-        let path = root.join("Settings.json");
-        let original = br#"{"Window Mode":1,"Screen Resolution (Windowed)":"2560x1440","Framerate Cap":75,"VSync":true}"#;
-        let graphics = LaunchGraphicsOverride {
-            game_settings: None,
-            resolution: "3840x2160".into(),
-            fps: 144,
-        };
-        let rect = crate::domain::window_layout::LayoutRect {
-            x: -1600,
-            y: 200,
-            width: 1280,
-            height: 720,
-        };
-        for override_graphics in [None, Some(&graphics)] {
-            std::fs::write(&path, original).unwrap();
-            {
-                let _guard = super::apply_temporary_window_settings_at_path(
-                    path.clone(),
-                    override_graphics,
-                    Some(super::LayoutTarget {
-                        rect,
-                        fullscreen: false,
-                    }),
-                )
-                .unwrap();
-                let temporary: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-                assert_eq!(temporary["Window Mode"], 0);
-                assert_eq!(temporary["Screen Resolution (Windowed)"], "1280x720");
-                assert_eq!(
-                    temporary["Framerate Cap"],
-                    if override_graphics.is_some() { 144 } else { 75 }
-                );
-                assert_eq!(temporary["VSync"], true);
-            }
-            assert_eq!(std::fs::read(&path).unwrap(), original);
-        }
-        {
-            let _guard = super::apply_temporary_window_settings_at_path(
-                path.clone(),
-                None,
-                Some(super::LayoutTarget {
-                    rect,
-                    fullscreen: true,
-                }),
-            )
-            .unwrap();
-            let temporary: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            assert_eq!(temporary["Window Mode"], 1);
-            assert_eq!(temporary["Screen Resolution (Windowed)"], "2560x1440");
-        }
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn startup_geometry_yields_to_new_account_positions_and_layout_enablement() {
-        let mut account = AccountMeta::new("acount1");
-        account.window_x = Some(120);
-        account.window_y = Some(240);
-        account.active_position_id = Some("original".into());
-        let config = GlobalConfig::default();
-        let request = super::WindowGeometryRequest {
-            monitors: Vec::new(),
-            accounts_dir: String::new(),
-            account_id: account.id.clone(),
-            layout_slot: None,
-            layout: None,
-            position: Some((
-                account.window_x,
-                account.window_y,
-                account.active_position_id.clone(),
-            )),
-        };
-        assert!(request.matches(&config, &account));
-        account.active_position_id = Some("captured".into());
-        assert!(!request.matches(&config, &account));
-        account.active_position_id = Some("original".into());
-        let mut changed = config.clone();
-        changed.window_layout_enabled = true;
-        changed.active_window_layout_id = Some("layout".into());
-        changed
-            .window_layouts
-            .push(crate::domain::window_layout::WindowLayout {
-                id: "layout".into(),
-                name: "Layout".into(),
-                monitors: vec![],
-                windows: vec![],
-            });
-        assert!(!request.matches(&changed, &account));
-        let layout_request = super::WindowGeometryRequest {
-            layout: changed.window_layouts.first().cloned(),
-            ..request
-        };
-        assert!(layout_request.matches(&changed, &account));
-        changed.window_layouts[0].name = "Updated".into();
-        assert!(!layout_request.matches(&changed, &account));
-    }
-
-    #[test]
-    fn battle_net_launch_argument_quotes_only_the_exec_value() {
-        assert_eq!(battle_net_launch_argument("OSI"), r#"--exec="launch OSI""#);
-    }
-
-    #[test]
-    fn startup_title_retry_waits_for_rename_and_reads_committed_name() {
-        let root = temp_dir("startup_title_rename");
-        let config = configure_global_install(&root, false);
-        save_account(&config, "acount1", "token", Some("00"));
-        let registry = super::InstanceRegistry::default();
-        registry.record_launched("acount1", 42, "");
-        let title = std::sync::Mutex::new(String::new());
-
-        std::thread::scope(|scope| {
-            let (started, waiting) = std::sync::mpsc::channel();
-            registry
-                .with_account_identity_change("acount1", |_| {
-                    let registry = &registry;
-                    let accounts_dir = &config.accounts_dir;
-                    let title = &title;
-                    scope.spawn(move || {
-                        started.send(()).unwrap();
-                        super::refresh_launch_window_title(
-                            registry,
-                            accounts_dir,
-                            "acount1",
-                            42,
-                            |current| *title.lock().unwrap() = current.into(),
-                        )
-                        .unwrap();
-                    });
-                    waiting.recv().unwrap();
-                    let mut account =
-                        AccountManager::load_meta(&config.accounts_dir, "acount1").unwrap();
-                    account.display_name = "Renamed while startup retries".into();
-                    *title.lock().unwrap() = account.display_name.clone();
-                    AccountManager::save_meta(&config.accounts_dir, &account)
-                })
-                .unwrap();
-        });
-        assert_eq!(*title.lock().unwrap(), "Renamed while startup retries");
-
-        registry.record_launched("acount1", 43, "");
-        super::refresh_launch_window_title(&registry, &config.accounts_dir, "acount1", 42, |_| {
-            panic!("an old startup worker must not rename a replacement instance")
-        })
-        .unwrap();
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn window_position_retries_after_account_lease_is_released() {
-        let root = temp_dir("window_position_retry");
-        let config = configure_global_install(&root, false);
-        save_account(&config, "acount1", "token", Some("00"));
-        let state = std::sync::Arc::new(AppState::new());
-        let blocking_lease = AccountLifecycleLease::try_acquire(&state, "acount1").unwrap();
-
-        assert!(!persist_window_position(
-            &state,
-            &config.accounts_dir,
-            "acount1",
-            (120, 240),
-        ));
-        drop(blocking_lease);
-        assert!(persist_window_position(
-            &state,
-            &config.accounts_dir,
-            "acount1",
-            (120, 240),
-        ));
-
-        let meta = AccountManager::load_meta(&config.accounts_dir, "acount1").unwrap();
-        assert_eq!((meta.window_x, meta.window_y), (Some(120), Some(240)));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn duplicate_window_identities_are_not_assigned_to_an_account() {
-        let root = temp_dir("duplicate_window_identity");
-        let config = configure_global_install(&root, false);
-        save_account(&config, "acount1", "token", Some("00"));
-        let first = AccountManager::load_meta(&config.accounts_dir, "acount1").unwrap();
-        assert!(unique_account_window_executable(&config, &first).is_some());
-
-        save_account(&config, "acount2", "token", Some("00"));
-        for id in ["acount1", "acount2"] {
-            let mut meta = AccountManager::load_meta(&config.accounts_dir, id).unwrap();
-            meta.display_name = "同名账号".to_string();
-            AccountManager::save_meta(&config.accounts_dir, &meta).unwrap();
-        }
-        let first = AccountManager::load_meta(&config.accounts_dir, "acount1").unwrap();
-        assert!(unique_account_window_executable(&config, &first).is_none());
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn windows_mod_arguments_preserve_quoted_spaces() {
-        assert_eq!(
-            parse_windows_command_line(r#"-mod "My Mod" -txt"#).unwrap(),
-            vec!["-mod", "My Mod", "-txt"]
-        );
-    }
-
-    #[test]
-    fn windows_mod_arguments_preserve_escaped_quotes_and_backslashes() {
-        assert_eq!(
-            parse_windows_command_line(r#"--label "say \"hello\"" C:\Mods\D2RMM"#).unwrap(),
-            vec!["--label", "say \"hello\"", r"C:\Mods\D2RMM"]
-        );
-    }
-
-    #[test]
-    fn windows_mod_arguments_reject_unclosed_quotes() {
-        assert!(parse_windows_command_line(r#"-mod "unfinished"#).is_err());
-    }
-
-    #[test]
-    fn legacy_reg_accepts_only_the_unified_auth_section() {
-        let content = concat!(
-            "Windows Registry Editor Version 5.00\n\n",
-            "[HKEY_CURRENT_USER\\Software\\Blizzard Entertainment\\Battle.net\\UnifiedAuth]\n",
-            "\"US\"=hex:01,02\n",
-            "[hkey_current_user\\software\\blizzard entertainment\\battle.NET\\unifiedauth]\n",
-            "\"EU\"=hex:03,04\n"
-        );
-        assert!(validate_legacy_reg_sections(content).is_ok());
-    }
-
-    #[test]
-    fn legacy_reg_rejects_any_additional_or_nested_section() {
-        let additional = concat!(
-            "[HKEY_CURRENT_USER\\Software\\Blizzard Entertainment\\Battle.net\\UnifiedAuth]\n",
-            "[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run]\n"
-        );
-        let nested =
-            "[HKEY_CURRENT_USER\\Software\\Blizzard Entertainment\\Battle.net\\UnifiedAuth\\Child]\n";
-        assert!(validate_legacy_reg_sections(additional).is_err());
-        assert!(validate_legacy_reg_sections(nested).is_err());
-        assert!(validate_legacy_reg_sections("Windows Registry Editor Version 5.00").is_err());
-    }
-
-    #[test]
-    fn replacing_bnet_snapshot_removes_stale_target_files() {
-        let root = temp_dir("replace_bnet");
-        let source = root.join("source");
-        let target = root.join("target");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(source.join("new.json"), b"new").unwrap();
-        std::fs::write(target.join("stale.json"), b"stale").unwrap();
-
-        replace_bnet_roaming_snapshot(&source, &target).unwrap();
-
-        assert!(target.join("new.json").is_file());
-        assert!(!target.join("stale.json").exists());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn replacing_bnet_snapshot_repairs_a_non_directory_target() {
-        let root = temp_dir("replace_bnet_repairs_target");
-        let source = root.join("source");
-        let target = root.join("target");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(source.join("new.json"), b"new").unwrap();
-        std::fs::write(&target, b"not a directory").unwrap();
-
-        replace_bnet_roaming_snapshot(&source, &target).unwrap();
-
-        assert!(target.is_dir());
-        assert_eq!(std::fs::read(target.join("new.json")).unwrap(), b"new");
-        assert!(!root.join("target.tmp").exists());
-        assert!(!root.join("target.bak").exists());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn replacing_bnet_snapshot_recovers_an_interrupted_host_swap() {
-        let root = temp_dir("replace_bnet_recovers_host");
-        let source = root.join("source");
-        let target = root.join("target");
-        let staged = root.join("target.tmp");
-        let backup = root.join("target.bak");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::create_dir_all(&staged).unwrap();
-        std::fs::create_dir_all(&backup).unwrap();
-        std::fs::write(source.join("new.json"), b"new").unwrap();
-        std::fs::write(staged.join("partial.json"), b"partial").unwrap();
-        std::fs::write(backup.join("old.json"), b"old").unwrap();
-
-        replace_bnet_roaming_snapshot(&source, &target).unwrap();
-
-        assert_eq!(std::fs::read(target.join("new.json")).unwrap(), b"new");
-        assert!(!target.join("old.json").exists());
-        assert!(!staged.exists());
-        assert!(!backup.exists());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "d2rhub_launch_preflight_{name}_{}_{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn configure_global_install(root: &std::path::Path, with_bnet: bool) -> GlobalConfig {
-        let game = root.join("game");
-        let saves = root.join("saves");
-        std::fs::create_dir_all(&game).unwrap();
-        std::fs::create_dir_all(&saves).unwrap();
-        std::fs::write(game.join("D2R.exe"), b"test").unwrap();
-
-        let cn_battle_net_path = if with_bnet {
-            let bnet = root.join("Battle.net.exe");
-            std::fs::write(&bnet, b"test").unwrap();
-            bnet.to_string_lossy().to_string()
-        } else {
-            String::new()
-        };
-        GlobalConfig {
-            accounts_dir: root.join("accounts").to_string_lossy().to_string(),
-            cn_battle_net_path,
-            cn_game_path: if with_bnet {
-                game.to_string_lossy().to_string()
-            } else {
-                String::new()
-            },
-            cn_saved_games_path: if with_bnet {
-                saves.to_string_lossy().to_string()
-            } else {
-                String::new()
-            },
-            global_game_path: if with_bnet {
-                String::new()
-            } else {
-                game.to_string_lossy().to_string()
-            },
-            global_saved_games_path: if with_bnet {
-                String::new()
-            } else {
-                saves.to_string_lossy().to_string()
-            },
-            ..GlobalConfig::default()
-        }
-    }
-
-    fn save_account(config: &GlobalConfig, id: &str, auth_mode: &str, token: Option<&str>) {
-        let mut meta = AccountMeta::new(id);
-        meta.region = Some(if auth_mode == "bnet" { "CN" } else { "NA" }.to_string());
-        meta.auth_mode = Some(auth_mode.to_string());
-        meta.token = token.map(str::to_string);
-        meta.initialized = true;
-        meta.last_reset_at = Some(chrono::Utc::now().to_rfc3339());
-        let account_dir = AccountManager::account_dir_checked(&config.accounts_dir, id).unwrap();
-        std::fs::create_dir_all(account_dir).unwrap();
-        AccountManager::save_meta(&config.accounts_dir, &meta).unwrap();
-    }
-
-    #[test]
-    fn batch_preflight_rejects_a_later_account_before_launch_side_effects() {
-        let root = temp_dir("token_batch");
-        let config = configure_global_install(&root, false);
-        save_account(&config, "acount1", "token", Some("00"));
-        save_account(&config, "acount2", "token", None);
-
-        let result = preflight_accounts(
-            &config,
-            &["acount1".to_string(), "acount2".to_string()],
-            ContextPurpose::LaunchGame,
-        );
-        assert!(result.is_err());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn unavailable_game_settings_warn_without_creating_or_overwriting_a_target() {
-        let root = temp_dir("optional-settings-launch");
-        let mut config = configure_global_install(&root, false);
-        save_account(&config, "acount1", "token", Some("00"));
-        let mut account = AccountManager::load_meta(&config.accounts_dir, "acount1").unwrap();
-        account.has_customized_settings = true;
-        let saved = root.join("saves");
-        let file = saved.join("Settings.json");
-        for (directory, content) in [
-            (String::new(), None),
-            (root.join("absent").to_string_lossy().into_owned(), None),
-            (saved.to_string_lossy().into_owned(), None),
-            (saved.to_string_lossy().into_owned(), Some("broken")),
-            (file.to_string_lossy().into_owned(), Some("broken")),
-        ] {
-            if let Some(text) = content {
-                std::fs::write(&file, text).unwrap();
-            }
-            config.global_saved_games_path = directory;
-            let context = crate::launch_context::LaunchContext::for_account(
-                &config,
-                &account,
-                ContextPurpose::LaunchGame,
-            )
-            .unwrap();
-            super::preflight_account_meta(&config, &account, ContextPurpose::LaunchGame).unwrap();
-            let warned = std::cell::Cell::new(false);
-            assert!(super::prepare_launch_settings(
-                &config,
-                &context,
-                &account,
-                None,
-                None,
-                |step, status, _| {
-                    warned.set(step == "copy" && status == "warning");
-                }
-            )
-            .is_none());
-            assert!(warned.get());
-            assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), content);
-        }
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn batch_preflight_allows_missing_customized_settings() {
-        let root = temp_dir("missing_custom_settings");
-        let config = configure_global_install(&root, false);
-        save_account(&config, "acount1", "token", Some("00"));
-        let mut meta = AccountManager::load_meta(&config.accounts_dir, "acount1").unwrap();
-        meta.has_customized_settings = true;
-        AccountManager::save_meta(&config.accounts_dir, &meta).unwrap();
-
-        let result = preflight_accounts(
-            &config,
-            &["acount1".to_string()],
-            ContextPurpose::LaunchGame,
-        );
-
-        assert!(result.is_ok());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn batch_preflight_rejects_invalid_token_mod_arguments() {
-        let root = temp_dir("invalid_mod_args");
-        let config = configure_global_install(&root, false);
-        save_account(&config, "acount1", "token", Some("00"));
-        let mut meta = AccountManager::load_meta(&config.accounts_dir, "acount1").unwrap();
-        meta.mod_args = r#"-mod "unterminated"#.to_string();
-        AccountManager::save_meta(&config.accounts_dir, &meta).unwrap();
-
-        let error = preflight_accounts(
-            &config,
-            &["acount1".to_string()],
-            ContextPurpose::LaunchGame,
-        )
-        .unwrap_err();
-
-        assert!(error.to_string().contains("Mod 启动参数无效"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn failed_cleanup_keeps_the_launch_reason_and_finishes_progress() {
-        let root = temp_dir("bnet_cleanup_error");
-        let config = configure_global_install(&root, true);
-        let mut meta = AccountMeta::new("acount1");
-        meta.region = Some("CN".into());
-        meta.auth_mode = Some("bnet".into());
-        let mut context =
-            super::LaunchContext::for_account(&config, &meta, ContextPurpose::LaunchGame).unwrap();
-        // 无法确定目标路径，必须在触碰真实进程和注册表前停止。
-        context.installation.battle_net_executable = None;
-        for reason in [
-            "启动已被用户取消",
-            "等待游戏进程启动超时",
-            "发送游戏启动指令失败",
-        ] {
-            let events = std::cell::RefCell::new(Vec::new());
-            let emit = |step: &str, status: &str, _: &str| {
-                events.borrow_mut().push(format!("{step}/{status}"))
-            };
-            let result = if reason == "启动已被用户取消" {
-                super::cancel_with_cleanup(emit, &config, &context, &meta.id, None).await
-            } else {
-                super::failure_cleanup_with_auth_sync(
-                    emit, &config, &context, &meta.id, None, reason,
-                )
-                .await
-            };
-            assert!(!result.success);
-            assert_eq!(result.error.as_deref(), Some(reason));
-            assert_eq!(events.into_inner(), ["cleanup/running", "done/error"]);
-        }
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn bnet_preflight_rejects_an_empty_auth_snapshot() {
-        let root = temp_dir("bnet_snapshot");
-        let config = configure_global_install(&root, true);
-        save_account(&config, "acount3", "bnet", None);
-        let account_dir =
-            AccountManager::account_dir_checked(&config.accounts_dir, "acount3").unwrap();
-        let bnet_dir = account_dir.join("Battle.net");
-        std::fs::create_dir_all(&bnet_dir).unwrap();
-        std::fs::write(bnet_dir.join("Battle.net.config"), b"{}").unwrap();
-        std::fs::write(account_dir.join("unified_auth.json"), b"[]").unwrap();
-        std::fs::write(
-            account_dir.join("unified_auth.reg"),
-            "[HKEY_CURRENT_USER\\Software\\Blizzard Entertainment\\Battle.net\\UnifiedAuth]\n\"US\"=hex:01",
-        )
-        .unwrap();
-
-        assert!(preflight_accounts(
-            &config,
-            &["acount3".to_string()],
-            ContextPurpose::LaunchGame,
-        )
-        .is_err());
-        let _ = std::fs::remove_dir_all(root);
     }
 }

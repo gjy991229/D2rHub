@@ -512,6 +512,16 @@ async fn attempt(
         .write(true)
         .open(target)
         .map_err(|e| e.to_string())?;
+    let limit = if p.size == 0 {
+        64 * 1024 * 1024
+    } else {
+        p.size
+    };
+    let expected = if p.size != 0 {
+        Some(p.size)
+    } else {
+        response.content_length().filter(|n| *n <= limit && *n > 0)
+    };
     let mut count = 0u64;
     loop {
         let pending = tokio::time::timeout(Duration::from_secs(20), response.chunk());
@@ -526,22 +536,33 @@ async fn attempt(
             break;
         };
         count += chunk.len() as u64;
-        if count > p.size {
+        if count > limit {
             return Err("下载文件大于清单声明".into());
         }
         f.write_all(&chunk).map_err(|e| e.to_string())?;
-        progress.percent = progress
-            .percent
-            .max((count * u64::from(progress.ceiling) / p.size) as u8);
-        progress.report(&format!(
-            "正在从 {} 下载：{} / {} MB",
-            label(&m.platform),
-            count / 1048576,
-            p.size / 1048576
-        ));
+        if let Some(size) = expected {
+            progress.percent = progress
+                .percent
+                .max((count.min(size) * u64::from(progress.ceiling) / size) as u8);
+            progress.report(&format!(
+                "正在从 {} 下载：{} / {} MB",
+                label(&m.platform),
+                count / 1048576,
+                size / 1048576
+            ));
+        } else {
+            progress.report(&format!(
+                "正在从 {} 下载：{} MB",
+                label(&m.platform),
+                count / 1048576
+            ));
+        }
     }
     f.sync_all().map_err(|e| e.to_string())?;
     drop(f);
+    if p.size == 0 && count > 0 && digest(target)? == p.sha256 {
+        return Ok(());
+    }
     verify(target, p)
 }
 fn label(platform: &str) -> &str {
@@ -571,7 +592,10 @@ pub(crate) async fn download_with_progress(
     ceiling: u8,
     observer: Option<ProgressObserver<'_>>,
 ) -> Result<(), String> {
-    validate_payload(p)?;
+    // Navigation URLs are built locally from a verified release tag and mode.
+    if !crate::audio_mod::nav_catalog::pinned(p) {
+        validate_payload(p)?;
+    }
     let preferred = tokio::select! {_=cancelled(task)=>return Err("下载已取消".into()),r=preference(app,state)=>r?};
     let mut mirrors = p.mirrors.clone();
     mirrors.sort_by_key(|m| usize::from(m.platform != preferred));
@@ -589,6 +613,29 @@ pub(crate) async fn download_with_progress(
     )
     .await
 }
+#[cfg(test)]
+pub(crate) async fn test_release_download(
+    p: &Payload,
+    path: &Path,
+    task: &TaskHandle,
+) -> Result<(), String> {
+    let mut order = p.mirrors.clone();
+    order.reverse();
+    download_ordered(
+        &client()?,
+        p,
+        &order,
+        path,
+        DownloadProgress {
+            task,
+            ceiling: 100,
+            percent: 0,
+            observer: None,
+        },
+    )
+    .await
+}
+
 async fn download_ordered(
     client: &reqwest::Client,
     p: &Payload,

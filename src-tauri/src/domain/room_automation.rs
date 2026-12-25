@@ -147,11 +147,13 @@ pub enum FollowerJoinMode {
     Interval,
 }
 
-fn default_primary_shortcut() -> String {
+// Saved configurations can omit either binding. Preserve the keys they used
+// before new installations switched to F9/F10.
+fn legacy_primary_shortcut() -> String {
     "Ctrl+Alt+R".to_string()
 }
 
-fn default_followers_shortcut() -> String {
+fn legacy_followers_shortcut() -> String {
     "Ctrl+Alt+J".to_string()
 }
 
@@ -222,9 +224,9 @@ pub struct RoomAutomationConfig {
     pub follower_join_mode: FollowerJoinMode,
     #[serde(default = "default_follower_join_interval_secs")]
     pub follower_join_interval_secs: f64,
-    #[serde(default = "default_primary_shortcut")]
+    #[serde(default = "legacy_primary_shortcut")]
     pub shortcut: String,
-    #[serde(default = "default_followers_shortcut")]
+    #[serde(default = "legacy_followers_shortcut")]
     pub join_shortcut: String,
     #[serde(default = "default_name_prefix")]
     pub name_prefix: String,
@@ -262,8 +264,8 @@ impl Default for RoomAutomationConfig {
             auto_followers_delay_secs: default_auto_followers_delay_secs(),
             follower_join_mode: FollowerJoinMode::default(),
             follower_join_interval_secs: default_follower_join_interval_secs(),
-            shortcut: default_primary_shortcut(),
-            join_shortcut: default_followers_shortcut(),
+            shortcut: "F9".to_string(),
+            join_shortcut: "F10".to_string(),
             name_prefix: default_name_prefix(),
             password: String::new(),
             next_sequence: default_next_sequence(),
@@ -801,7 +803,35 @@ mod tests {
         assert!(!config.auto_followers_enabled);
         assert_eq!(config.auto_followers_delay_secs, 5.0);
         assert_eq!(config.shortcut, "Ctrl+Alt+R");
+        assert_eq!(config.join_shortcut, "Ctrl+Alt+J");
         assert_eq!(config.strategy_version, 0);
+    }
+
+    #[test]
+    fn missing_room_shortcut_preserves_the_other_binding() {
+        for (payload, primary, followers) in [
+            (json!({"shortcut": "F10"}), "F10", "Ctrl+Alt+J"),
+            (json!({"join_shortcut": "F9"}), "Ctrl+Alt+R", "F9"),
+        ] {
+            let mut config: RoomAutomationConfig = serde_json::from_value(payload).unwrap();
+            config.normalize_legacy().unwrap();
+            assert_eq!(config.shortcut, primary);
+            assert_eq!(config.join_shortcut, followers);
+        }
+    }
+
+    #[test]
+    fn saved_room_shortcuts_survive_loading_and_normalization() {
+        for (primary, followers) in [("Ctrl+Alt+R", "Ctrl+Alt+J"), ("Shift+F4", "Alt+K")] {
+            let mut config: RoomAutomationConfig = serde_json::from_value(json!({
+                "shortcut": primary,
+                "join_shortcut": followers,
+            }))
+            .unwrap();
+            config.normalize_legacy().unwrap();
+            assert_eq!(config.shortcut, primary);
+            assert_eq!(config.join_shortcut, followers);
+        }
     }
 
     #[test]
@@ -1021,6 +1051,7 @@ mod tests {
         );
 
         config.follower_account_ids.pop();
+        config.shortcut = "Ctrl+Alt+R".to_string();
         assert_eq!(
             config.validate_for_activation([" alt+CTRL+r "]),
             Err(RoomAutomationConfigError::AccountShortcutConflict(

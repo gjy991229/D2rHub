@@ -73,6 +73,7 @@ export function MainActionBar({
       ? t("account.close.selected", { count: batchSelection.ids.length }) : t("account.close.all")}
   </button>;
 
+  const updateHint = config?.app_language === "en-US" ? "Update available" : "可更新";
   return (
     <ActionBar disabled={!!draft}>
       {launching ? (
@@ -122,10 +123,10 @@ export function MainActionBar({
           {onOpenWindowLayouts && <WindowLayoutQuickControls onOpenSettings={onOpenWindowLayouts} disabled={launching || !!batchBusy || !!draft} />}
         </div>
         <div className="dashboard-manage-controls" role="group" aria-label={config?.app_language === "en-US" ? "Management" : "管理工具"}>
-        <button type="button" className="control-btn" onClick={() => { onReadModNotice?.(); onOpenModManager(); }}>
+        <button type="button" className="control-btn mod-management-action" title={modNotice ? updateHint : undefined} onClick={() => { onReadModNotice?.(); onOpenModManager(); }}>
           <PackageOpen size={13} strokeWidth={1.9} aria-hidden="true" />
           {config?.app_language === "en-US" ? "Manage Mods" : "Mod 管理"}
-          {modNotice && <small className="mod-update-hint">{config?.app_language === "en-US" ? "Update available" : "可更新"}</small>}
+          {modNotice && <small className="mod-update-hint">{updateHint}</small>}
         </button>
         <LaunchGroupMenu
           count={config?.launch_groups.length ?? 0}

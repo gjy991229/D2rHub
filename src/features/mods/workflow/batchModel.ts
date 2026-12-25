@@ -1,6 +1,6 @@
 import type { InstalledAudioMod } from "../../../store/types";
 import { validateAudioModName } from "../../../utils/audioModName";
-import { JCY_INVENTORY_FEATURE_ID, hasSelectedAudioModFeature, selectedAudioModFeatureAddsCapability, type AudioModFeatureSelection } from "../featureContract";
+import { installedNavigation, JCY_INVENTORY_FEATURE_ID, hasSelectedAudioModFeature, selectedAudioModFeatureAddsCapability, type AudioModFeatureSelection } from "../featureContract";
 
 export type BatchMode = "create" | "replace-source" | "augment" | "rebuild";
 export interface BatchRow {
@@ -19,7 +19,9 @@ export function batchPlan(mods: InstalledAudioMod[], selected: string[], mode: B
   const outputs = new Set<string>();
   return selected.map(source => {
     const mod = mods.find(mod => mod.name === source);
-    const effectiveMode = mode === "augment" && mod?.update_required ? "rebuild" : mode;
+    const priorNav = installedNavigation(mod?.feature_groups ?? []);
+    const switchingNav = !!priorNav && !!features.navMode && features.navMode !== priorNav;
+    const effectiveMode = mode === "augment" && (mod?.update_required || switchingNav) ? "rebuild" : mode;
     const name = mode === "create" ? (names[source] ?? `${source}-Hub`).trim() : source;
     const groups = mod?.feature_groups ?? [];
     const roomToolsDefaultHell = mode === "rebuild" || !features.includeRoomTools
@@ -28,6 +30,7 @@ export function batchPlan(mods: InstalledAudioMod[], selected: string[], mode: B
       roomToolsDefaultHell,
       includeAudioTelemetry: groups.includes("audio_telemetry") || (!groups.length && !!mod?.update_required),
       includeRoomTools: groups.includes("in_game_room_tools"),
+      navMode: priorNav,
       includeJcyInventory: groups.includes(JCY_INVENTORY_FEATURE_ID),
       includeSceneShortcuts: groups.includes("scene_shortcuts"),
       includePartyLoot: groups.includes("party_loot"),
@@ -38,6 +41,7 @@ export function batchPlan(mods: InstalledAudioMod[], selected: string[], mode: B
       roomToolsDefaultHell,
       includeAudioTelemetry: features.includeAudioTelemetry || groups.includes("audio_telemetry") || (!!mod?.update_required && !groups.length),
       includeRoomTools: features.includeRoomTools || groups.includes("in_game_room_tools"),
+      navMode: features.navMode ?? priorNav,
       includeJcyInventory: features.includeJcyInventory || groups.includes(JCY_INVENTORY_FEATURE_ID),
       includeSceneShortcuts: features.includeSceneShortcuts || groups.includes("scene_shortcuts"),
       includePartyLoot: features.includePartyLoot || groups.includes("party_loot"),
@@ -46,8 +50,9 @@ export function batchPlan(mods: InstalledAudioMod[], selected: string[], mode: B
       includeAutoExitOnDeath: features.includeAutoExitOnDeath || groups.includes("auto_exit_on_death"),
     };
     let message = !mod ? (en ? "Source no longer exists" : "来源已不存在")
+      : switchingNav && (mode === "create" || mode === "replace-source") ? (en ? "Change navigation using augment or the original source" : "切换导航模式请使用增补或原始来源")
       : mod.requires_unpack ? (en ? "Unpack this MPQ first" : "请先解压 MPQ")
-      : effectiveMode === "rebuild" && groups.some(id => ![JCY_INVENTORY_FEATURE_ID, "party_loot", "scene_shortcuts", "audio_telemetry", "in_game_room_tools", "esc_next_game", "auto_exit_on_death"].includes(id))
+      : effectiveMode === "rebuild" && groups.some(id => !installedNavigation([id]) && !["hostile_auto_restart", JCY_INVENTORY_FEATURE_ID, "party_loot", "scene_shortcuts", "audio_telemetry", "in_game_room_tools", "esc_next_game", "auto_exit_on_death"].includes(id))
         ? (en ? "Unknown module cannot be rebuilt by this Hub" : "包含当前 Hub 无法重做的未知模块")
       : (mode === "create" || mode === "replace-source") && !mod.source_eligible ? (en ? "Source is unavailable" : "该 Mod 不能作为加工来源")
       : mode !== "create" && mode !== "replace-source" && !groups.length && !mod.update_required ? (en ? "Not a processed Mod" : "不是已加工 Mod")
@@ -59,12 +64,12 @@ export function batchPlan(mods: InstalledAudioMod[], selected: string[], mode: B
     if (!message && (mode === "create" || mode === "replace-source")) message = validateAudioModName(name, mode === "replace-source" ? [] : occupied) ?? "";
     if (!message && outputs.has(name.toLowerCase())) message = en ? "Duplicate output name" : "本批次输出名称重复";
     outputs.add(name.toLowerCase());
-    if (!message && (mode === "rebuild" || (mode === "augment" && mod?.update_required)) && mod?.source_mod_name
+    if (!message && effectiveMode === "rebuild" && mod?.source_mod_name
       && !mods.some(item => item.name.toLowerCase() === mod.source_mod_name!.toLowerCase() && item.source_eligible && !item.requires_unpack && !item.feature_groups.length && !item.update_required)) {
       message = en ? "Original source Mod missing or packed" : "原始源 Mod 缺失或尚未解压";
     }
     return { source, name, sourceModName: mode === "create" || mode === "replace-source" ? source : mod?.source_mod_name ?? null,
       mode: effectiveMode, features: selection, state: message ? "blocked" : "pending",
-      message: message || (effectiveMode !== mode ? (en ? "Protocol changed; rebuild from original source" : "协议不一致，将从原始源 Mod 重做") : "") };
+      message: message || (effectiveMode !== mode ? (en ? "Rebuild from original source" : "将从原始源 Mod 重做") : "") };
   });
 }

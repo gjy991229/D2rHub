@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { NavigationChoice } from "./NavigationChoice";
 import { ModProcessorStatus } from "./ModProcessorStatus";
 import { ArrowLeft, ArrowRight, CheckCircle2, Layers3, PackageOpen } from "lucide-react";
 import { Button } from "../../../components/ui/Button";
@@ -10,6 +11,7 @@ import type { ModWorkflowController } from "../../mods/workflow/useModWorkflow";
 import type { AudioModFeatureSelection } from "../../mods/featureContract";
 
 export function ModBatchPanel({ workflow }: { workflow: ModWorkflowController }) {
+  const [navigation, setNavigation] = useState(false);
   const [inventory, setInventory] = useState(false);
   const { batch, en } = workflow;
   const candidates = (batch.inspection?.installed_mods ?? []).filter(mod => (batch.mode === "create" || batch.mode === "replace-source")
@@ -58,7 +60,7 @@ export function ModBatchPanel({ workflow }: { workflow: ModWorkflowController })
       </section>
       {batch.mode !== "rebuild" && <fieldset className="mod-processing-section mod-batch-features">
         <legend>{en ? "Modules for this batch" : "本批次添加的模块"}</legend>
-        <ModProcessorStatus edition={batch.edition} en={en} onInventory={setInventory} />
+        <ModProcessorStatus edition={batch.edition} en={en} onNavigation={setNavigation} onInventory={setInventory} />
         <div className="mod-feature-grid">{featureLabels.map(([key, title, detail]) => <div key={key} className="mod-feature-with-options"><ModFeatureChoice title={title} detail={key === "includeJcyInventory" && !inventory ? (en ? "This processor does not support the JCY preset." : "当前加工器不支持 JCY 预设。") : detail}
           checked={!!batch.features[key] || (key === "includeEscNextGame" && !!batch.features.includeHostileAutoRestart)}
           locked={key === "includeEscNextGame" && !!batch.features.includeHostileAutoRestart}
@@ -68,7 +70,10 @@ export function ModBatchPanel({ workflow }: { workflow: ModWorkflowController })
           {key === "includeRoomTools" && batch.features.includeRoomTools && <RoomToolProcessingOptions en={en}
             enabled={batch.features.roomToolsDefaultHell ?? true} disabled={batch.busy}
             onChange={enabled => batch.changeFeatures({ ...batch.features, roomToolsDefaultHell: enabled })} />}
-          </div>)}</div>
+          </div>)}
+          <NavigationChoice en={en} available={navigation} disabled={batch.busy}
+            mode={batch.features.navMode} onChange={navMode => batch.changeFeatures({ ...batch.features, navMode })} />
+        </div>
       </fieldset>}
       <section className="mod-processing-section mod-batch-selection">
         <div className="mod-section-toolbar">

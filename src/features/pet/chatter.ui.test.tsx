@@ -1,10 +1,27 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatterPicker, type ChatterHistory } from "./chatter";
 import { CHATTER_LINES } from "./chatterData";
+import { PET_HOLIDAY_SETS } from "./catalog";
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("pet wardrobe chatter", () => {
+  it.each(PET_HOLIDAY_SETS)("uses each $id accessory independently in both languages and tones", set => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    expect(set.items.map(item => item.slot).sort()).toEqual(["aura", "companion", "head", "neck"]);
+    for (const tone of ["gentle", "snarky"] as const) {
+      const lines = CHATTER_LINES.filter(line => line.topic === set.id && line.tone === tone);
+      expect(lines.length).toBeGreaterThan(8);
+      for (const item of set.items) {
+        for (const english of [false, true]) {
+          const pick = createChatterPicker({ [item.slot]: item.id }, tone);
+          expect(lines.map(line => english ? line.en : line.zh)).toContain(pick(english));
+          expect(pick(english)).toBeNull();
+        }
+      }
+    }
+  });
+
   it.each(["gentle", "snarky"] as const)("uses outfit topics with %s tone without recent repeats", tone => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);

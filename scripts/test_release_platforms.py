@@ -2,12 +2,32 @@
 from pathlib import Path
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from release_platforms import Platform, SourceCommitMismatch
 
 
 class ReleaseAssetsTests(unittest.TestCase):
+    def test_github_only_an_http_404_means_a_missing_index(self):
+        platform = Platform('github', 'owner/repo', '')
+        for response in (subprocess.CompletedProcess([], 1, '', 'gh: Not Found (HTTP 404)'),
+                         subprocess.CompletedProcess([], 1, '', 'network timeout after 404 ms'),
+                         subprocess.CompletedProcess([], 0, '', '')):
+            with self.subTest(response=response), patch('release_platforms.subprocess.run', return_value=response):
+                if 'HTTP 404' in response.stderr:
+                    self.assertIsNone(platform.release('hub-update-index-v2', create=False))
+                else:
+                    with self.assertRaises(RuntimeError):
+                        platform.release('hub-update-index-v2', create=False)
+
+    def test_gitee_empty_response_is_not_a_missing_index(self):
+        platform = Platform('gitee', 'owner/repo', '')
+        with patch.object(platform.session, 'request', side_effect=[
+                Mock(status_code=404), Mock(status_code=200, ok=True, content=b'')]):
+            self.assertIsNone(platform.release('hub-update-index-v2', create=False))
+            with self.assertRaisesRegex(RuntimeError, 'empty API response'):
+                platform.release('hub-update-index-v2', create=False)
+
     def test_software_release_targets_prepared_sha_not_main(self):
         platform = Platform('github', 'owner/repo', '')
         source = 'a' * 40

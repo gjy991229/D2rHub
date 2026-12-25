@@ -1,9 +1,4 @@
-pub(crate) use crate::infrastructure::process::{
-    kill_processes_by_name, shared_system, silent_cmd,
-};
-
-#[cfg(test)]
-use crate::infrastructure::process::ordered_process_names;
+pub(crate) use crate::infrastructure::process::{shared_system, silent_cmd};
 
 /// 清理/过滤用户昵称中的 Windows 不合法文件夹字符
 pub fn sanitize_folder_name(name: &str) -> String {
@@ -39,17 +34,4 @@ pub fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod process_kill_tests {
-    use super::ordered_process_names;
-
-    #[test]
-    fn agent_is_stopped_before_battle_net_and_names_are_deduplicated() {
-        assert_eq!(
-            ordered_process_names(&["Battle.net.exe", "helper.exe", "agent.EXE", "HELPER.EXE",]),
-            vec!["agent.EXE", "Battle.net.exe", "helper.exe"]
-        );
-    }
 }

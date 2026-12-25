@@ -14,7 +14,7 @@ const PREFIX = "d2rhub-main-layout-v1";
 // tauri.conf.json so JS placement never fights the native minimum.
 const MIN_SIZE: Record<LayoutMode, { width: number; height: number }> = {
   full: { width: 430, height: 360 },
-  mini: { width: 360, height: 280 },
+  mini: { width: 264, height: 90 },
 };
 function read(key: string): string | null {
   try { return localStorage.getItem(`${PREFIX}:${key}`); } catch { return null; }
@@ -70,7 +70,7 @@ export function useMiniMode(ready: boolean, forceFull: boolean) {
   const newVersion = useRef(read("version") !== appVersion);
   const startupMini = useRef(!newVersion.current && read("mode") === "mini");
   const full = useRef<Bounds | null>(readBounds("full"));
-  const compact = useRef<Bounds | null>(readBounds("mini"));
+  const compact = useRef<Bounds | null>(readBounds("mini-compact"));
   const chain = useRef<Promise<void>>(Promise.resolve());
 
   const save = useCallback(async () => {
@@ -84,7 +84,7 @@ export function useMiniMode(ready: boolean, forceFull: boolean) {
     const min = MIN_SIZE[mini ? "mini" : "full"];
     if (bounds.width < min.width || bounds.height < min.height) return;
     (mini ? compact : full).current = bounds;
-    write(mini ? "mini" : "full", JSON.stringify(bounds));
+    write(mini ? "mini-compact" : "full", JSON.stringify(bounds));
     // The full layout is the authoritative one for the native window; compact
     // bounds stay local so a collapsed window never rewrites it.
     if (!mini) {
@@ -163,8 +163,8 @@ export function useMiniMode(ready: boolean, forceFull: boolean) {
       await chain.current.catch(() => undefined);
       before = await snapshot();
       (previous ? compact : full).current = before;
-      write(previous ? "mini" : "full", JSON.stringify(before));
-      const target = next ? compact.current || { ...before, width: 380, height: 440 } : full.current || before;
+      write(previous ? "mini-compact" : "full", JSON.stringify(before));
+      const target = next ? compact.current || { ...before, width: 264, height: 168 } : full.current || before;
       await place(target, next);
       await getCurrentWindow().setAlwaysOnTop(next && pinned);
       current.current = next;
@@ -202,5 +202,14 @@ export function useMiniMode(ready: boolean, forceFull: boolean) {
     } catch (error) { showToast("error", `设置置顶失败：${error}`); }
     finally { changing.current = false; setBusy(false); }
   };
-  return { mini, busy, pinned, switchMode, togglePin };
+  const fitRows = useCallback((rows: number, extra: number) => {
+    const height = 38 + Math.max(2, Math.min(rows, 12)) * 26 + extra;
+    chain.current = chain.current.catch(console.error).then(async () => {
+      if (!current.current || changing.current) return;
+      const bounds = await snapshot();
+      if (!current.current || changing.current || Math.abs(bounds.height - height) < 1) return;
+      await place({ ...bounds, height }, true);
+    }).catch(console.error);
+  }, []);
+  return { mini, busy, pinned, switchMode, togglePin, fitRows };
 }

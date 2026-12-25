@@ -35,7 +35,7 @@ export function Dashboard({
         onShareReport={onShareReport}
         sharingReport={sharingReport}
       />
-      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+      <div className="dashboard-body flex-1 flex flex-col min-h-0 overflow-x-hidden overflow-y-auto">
         {children}
       </div>
     </div>

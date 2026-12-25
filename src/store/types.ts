@@ -352,6 +352,7 @@ export interface AccountMeta {
 }
 
 export interface LaunchProgress {
+  task_id?: number;
   account_id: string;
   step: string;
   status: string; // "pending" | "running" | "ok" | "error"
@@ -386,6 +387,7 @@ export interface AudioModRuntimeWarning {
 }
 
 export interface InstalledAudioMod {
+  nav_version?: string | null;
   name: string;
   source_mod_name?: string | null;
   audio_ready: boolean;
@@ -432,6 +434,8 @@ export interface AudioModSetupState {
 }
 
 export interface ModCapsule {
+  nav_version?: string | null;
+  nav_latest?: string | null;
   lightweight_profile?: "main" | "filler" | "min" | null;
   issue?: string | null;
   id: string;

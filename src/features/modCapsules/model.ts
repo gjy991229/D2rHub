@@ -16,6 +16,10 @@ export const SCENE_SHORTCUTS_CAPSULE_FEATURE = "scene_shortcuts";
 export const HOSTILE_RESTART_CAPSULE_FEATURE = "hostile_auto_restart";
 
 const FEATURE_LABELS: Record<string, readonly [string, string]> = {
+  d2rnav_full: ["全屏导航", "Full-screen navigation"],
+  d2rnav_map: ["小地图导航", "Minimap navigation"],
+  d2rnav_head: ["头顶导航", "Overhead navigation"],
+  d2rnav_feet: ["脚下导航", "Navigation at feet"],
   [AUDIO_TELEMETRY_CAPSULE_FEATURE]: ["声纹识别", "Audio recognition"],
   [ROOM_TOOLS_CAPSULE_FEATURE]: ["局内房间工具", "In-game room tools"],
   [HOSTILE_RESTART_CAPSULE_FEATURE]: ["敌对自动重开", "Hostile auto-restart"],
@@ -32,14 +36,15 @@ export function capsuleFeatureLabels(
   minimalMode = false,
 ): string[] {
   const visibleFeatures = minimalMode
-    ? capsule.feature_groups.filter((feature) => feature === AUTO_EXIT_ON_DEATH_CAPSULE_FEATURE || feature === ESC_NEXT_GAME_CAPSULE_FEATURE || feature === SCENE_SHORTCUTS_CAPSULE_FEATURE || feature === PARTY_LOOT_CAPSULE_FEATURE || feature === HOSTILE_RESTART_CAPSULE_FEATURE || feature === JCY_INVENTORY_CAPSULE_FEATURE)
+    ? capsule.feature_groups.filter((feature) => feature === AUTO_EXIT_ON_DEATH_CAPSULE_FEATURE || feature === ESC_NEXT_GAME_CAPSULE_FEATURE || feature === SCENE_SHORTCUTS_CAPSULE_FEATURE || feature === PARTY_LOOT_CAPSULE_FEATURE || feature === HOSTILE_RESTART_CAPSULE_FEATURE || feature === JCY_INVENTORY_CAPSULE_FEATURE || feature.startsWith("d2rnav_"))
     : capsule.feature_groups;
   return visibleFeatures.map((feature) => {
     if (feature === AUTO_EXIT_ON_DEATH_CAPSULE_FEATURE
       && capsule.auto_exit_on_death_enabled === false) {
       return isEnglish ? "Auto-exit on death (off)" : "死亡自动退房（已停用）";
     }
-    return FEATURE_LABELS[feature]?.[isEnglish ? 1 : 0] ?? feature;
+    const label = FEATURE_LABELS[feature]?.[isEnglish ? 1 : 0] ?? feature;
+    return feature.startsWith("d2rnav_") && capsule.nav_version ? [label, capsule.nav_version].join(" ") : label;
   });
 }
 

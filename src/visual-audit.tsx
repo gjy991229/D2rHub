@@ -665,7 +665,7 @@ function installIpcMock() {
       case "check_and_repair_configs":
         return { checked: accounts.length, repaired: [], issues: [] };
       case "get_bundled_processor_status":
-        return { ready: true, blocking_reason: null, capabilities: ["jcy_inventory"] };
+        return { ready: true, blocking_reason: null, capabilities: ["jcy_inventory", "d2rnav"] };
       case "get_mod_resources":
         return {
           catalog: { release_url: "https://github.com/gjy991229/D2rHub/releases", assets: [
@@ -1043,6 +1043,16 @@ function AuditRuntime() {
         }
 
         const { default: App } = await import("./App");
+        if (params.get("activity") === "1") {
+          const { useLaunch } = await import("./store/launch");
+          const base = { task_id: 42, account_id: accounts[0].id, timestamp: new Date().toISOString() };
+          useLaunch.setState({ logs: [
+            { ...base, task_id: 41, account_id: accounts[1].id, step: "done", status: "ok", message: "启动完成" },
+            { ...base, step: "game", status: "ok", message: "游戏进程已启动" },
+            { ...base, step: "cleanup", status: "warning", message: "认证状态未回写：检测到其他或路径不明的战网客户端，请关闭后重试" },
+            { ...base, step: "done", status: "error", message: "等待登录超时，已停止队列" },
+          ] });
+        }
         if (!cancelled) setContent(<App />);
       } catch (error) {
         if (!cancelled) {

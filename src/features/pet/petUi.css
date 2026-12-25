@@ -6,7 +6,7 @@
 .pet-option-button[aria-pressed="true"] { background: var(--surface-active); border-color: var(--accent); color: var(--text-primary); font-weight: 600; }
 .pet-option-button:disabled { opacity: .45; cursor: not-allowed; }
 .pet-outfit-preview { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 20px; padding: 16px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--surface-control); }
-.pet-item-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; }
+.pet-item-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 12px; }
 .pet-item-card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--surface-tile); }
 .pet-item-card[data-equipped="true"] { border-color: var(--accent); background: var(--surface-active); }
 .pet-item-card[data-preview="true"] { outline: 2px dashed var(--border-strong); outline-offset: -5px; }

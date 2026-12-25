@@ -1,3 +1,4 @@
+import { launchStages as stepOrder, stageOf, type LaunchStage } from "../../store/launchProgress";
 import React, { useState, useEffect, useRef } from "react";
 import { invokeCommand } from "../../platform/tauri";
 import {
@@ -43,10 +44,14 @@ import {
   useAccountQuickSettings,
 } from "../../hooks/useAccountQuickSettings";
 
-const stepOrder = ["clean", "copy", "launch", "game", "mutex", "connect", "cleanup", "done"];
-const stepLabels: Record<string, string> = {
-  clean: "清理", copy: "覆盖", launch: "战网", game: "游戏",
-  mutex: "互斥", connect: "连接", cleanup: "收尾", done: "完成",
+const stepLabels: Record<LaunchStage, string> = {
+  clean: "清理", copy: "配置", launch: "客户端", game: "游戏",
+  queue: "排队", login: "登录与互斥", cleanup: "收尾", done: "完成",
+};
+
+const englishStepLabels: Record<LaunchStage, string> = {
+  queue: "Queue", clean: "Prepare", copy: "Settings", launch: "Client",
+  game: "Game", login: "Login and mutex", cleanup: "Sync", done: "Finish",
 };
 
 export interface GridItemProps {
@@ -97,8 +102,10 @@ function createPositionId(): string {
   return `position-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function ProgressInline({ progress }: { progress: NonNullable<LaunchProgress> }) {
-  const curIdx = stepOrder.indexOf(progress.step);
+function ProgressInline({ progress, english }: { progress: LaunchProgress; english: boolean }) {
+  const stage = stageOf(progress.step);
+  if (!stage) return null;
+  const curIdx = stepOrder.indexOf(stage);
   const isActive = progress.status === "running" || progress.status === "ok" || progress.status === "error";
   if (!isActive && progress.step === "done") return null;
 
@@ -111,7 +118,7 @@ function ProgressInline({ progress }: { progress: NonNullable<LaunchProgress> })
         const active = i === curIdx && progress.status === "running";
         const err = i === curIdx && progress.status === "error";
         return (
-          <div key={step} className="flex-1" title={stepLabels[step]}>
+          <div key={step} className="flex-1" title={(english ? englishStepLabels : stepLabels)[step]}>
             <div className={`h-[3px] w-full rounded-full transition-all duration-300 ${
               done ? "bg-success" : active ? "bg-accent progress-pulse-glow" : err ? "bg-error" : "bg-surface-hover"
             }`} />
@@ -122,12 +129,12 @@ function ProgressInline({ progress }: { progress: NonNullable<LaunchProgress> })
   );
 }
 
-function ProgressWrapper({ progress, accountId }: { progress: NonNullable<LaunchProgress>; accountId: string }) {
+function ProgressWrapper({ progress, accountId, english }: { progress: LaunchProgress; accountId: string; english: boolean }) {
   const [visible, setVisible] = useState(true);
   const [fadeOut, setFadeOut] = useState(false);
 
   useEffect(() => {
-    const isFinished = progress.step === "done" || progress.status === "error" || (progress.status === "ok" && progress.step === "done");
+    const isFinished = progress.step === "done" || progress.status === "error";
 
     if (!isFinished) {
       setVisible(true);
@@ -142,6 +149,7 @@ function ProgressWrapper({ progress, accountId }: { progress: NonNullable<Launch
     const hideTimer = setTimeout(() => {
       setVisible(false);
       useLaunch.setState((state) => {
+        if (state.progress[accountId] !== progress) return state;
         const nextProgress = { ...state.progress };
         delete nextProgress[accountId];
         return { progress: nextProgress };
@@ -152,7 +160,7 @@ function ProgressWrapper({ progress, accountId }: { progress: NonNullable<Launch
       clearTimeout(fadeTimer);
       clearTimeout(hideTimer);
     };
-  }, [progress.step, progress.status, accountId]);
+  }, [progress, accountId]);
 
   if (!visible) return null;
 
@@ -167,7 +175,7 @@ function ProgressWrapper({ progress, accountId }: { progress: NonNullable<Launch
         overflow: "hidden",
       }}
     >
-      <ProgressInline progress={progress} />
+      <ProgressInline progress={progress} english={english} />
     </div>
   );
 }
@@ -796,7 +804,7 @@ export function AccountGridItem({
 
       {progress ? (
         <div className="mt-0 px-[15px] pb-2">
-          <ProgressWrapper progress={progress} accountId={account.id} />
+          <ProgressWrapper progress={progress} accountId={account.id} english={english} />
         </div>
       ) : null}
 

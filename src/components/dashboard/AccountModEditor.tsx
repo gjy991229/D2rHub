@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { launchModLabel } from "../../utils/launchGroups";
 import { Check, ChevronDown, PackagePlus } from "lucide-react";
 
 import "../../styles/accountModPicker.css";
@@ -28,10 +29,7 @@ interface AccountModEditorProps {
   onOpenModManager?: (action?: "add", edition?: string | null) => void;
 }
 
-function legacyLabel(argumentsValue: string, isEnglish: boolean): string {
-  const match = /(?:^|\s)-mod(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s]+))/i.exec(argumentsValue);
-  return match?.[1] || match?.[2] || match?.[3] || (isEnglish ? "Custom arguments" : "自定义参数");
-}
+
 
 export function AccountModEditor({
   account,
@@ -62,7 +60,7 @@ export function AccountModEditor({
   const capsules = compatibleCapsulesForAccount(modCapsulePool, account.id);
   const selected = capsules.find((capsule) => capsule.launch_arguments.trim() === activeArguments.trim()) ?? null;
   const activeLabel = activeArguments.trim()
-    ? selected?.name ?? legacyLabel(activeArguments, isEnglish)
+    ? selected?.name ?? launchModLabel(activeArguments, isEnglish ? "Custom arguments" : "自定义参数")
     : isEnglish ? "Original" : "原版";
 
   const updatePosition = useCallback(() => {

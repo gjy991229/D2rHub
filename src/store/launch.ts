@@ -1,16 +1,19 @@
 import { create } from "zustand";
+import { nextProgress } from "./launchProgress";
 import { emitEvent, invokeCommand } from "../platform/tauri";
 import type { LaunchAccountEntry, LaunchProgress, LaunchResult } from "./types";
 import { showToast } from "../components/ui/Toast";
 import { useGlobalConfig } from "./globalConfig";
 import { flushAccountQuickSettings } from "../hooks/useAccountQuickSettings";
 
-export interface LaunchLog {
+export interface LaunchLog extends LaunchProgress {
   timestamp: string;
-  account_id: string;
-  step: string;
-  status: string;
-  message: string;
+}
+
+function applyProgress(state: LaunchState, event: LaunchProgress) {
+  const previous = state.progress[event.account_id];
+  const next = nextProgress(previous, event);
+  return !next || next === previous ? state.progress : { ...state.progress, [event.account_id]: next };
 }
 
 interface LaunchState {
@@ -22,7 +25,7 @@ interface LaunchState {
   drawerOpen: boolean;
 
   startLaunch: (accountIds: string[]) => Promise<void>;
-  startSavedScheme: (id: string, revision: number, accountIds?: string[]) => Promise<void>;
+  startSavedScheme: (id: string, revision: number, accountIds?: string[], modChoices?: Record<string, string | null>) => Promise<void>;
   startSchemeLaunch: (entries: LaunchAccountEntry[]) => Promise<void>;
   startBattleNetOnly: (accountIds: string[]) => Promise<void>;
   cancelLaunch: () => Promise<void>;
@@ -34,138 +37,113 @@ interface LaunchState {
   toggleDrawer: () => void;
 }
 
-export const useLaunch = create<LaunchState>((set, _get) => ({
-  launching: false,
-  progress: {},
-  results: [],
-  error: null,
-  logs: [],
-  drawerOpen: false,
+export const useLaunch = create<LaunchState>((set, get) => {
+  // Before dispatch there is no backend cancellation ticket for this launch.
+  let preparing: { cancelled: boolean } | null = null;
 
-  startLaunch: async (accountIds: string[]) => {
+  async function run(
+    flushIds: string[] | null,
+    request: () => Promise<LaunchResult[]>,
+    failureMessage: string,
+    notify: "warnings" | "all" | "none" = "warnings",
+  ) {
+    if (get().launching) return;
+    const attempt = { cancelled: false };
+    preparing = attempt;
     set({ launching: true, progress: {}, results: [], error: null });
     try {
-      await flushAccountQuickSettings(accountIds);
-      const results = await invokeCommand<LaunchResult[]>("launch_accounts", {
-        accountIds,
-      });
+      if (flushIds) await flushAccountQuickSettings(flushIds);
+      if (preparing !== attempt) return;
+      preparing = null;
+      if (attempt.cancelled) {
+        set({ launching: false });
+        emitEvent("launch-ended", { success: false });
+        return;
+      }
+      const results = await request();
       set({ results, launching: false });
-
-      const hasFailed = results.some((r) => !r.success);
-      results
-        .filter((result) => result.success && result.error)
-        .forEach((result) => showToast("warning", result.error as string));
-      emitEvent("launch-ended", {
-        success: !hasFailed,
-      });
-    } catch (e) {
-      set({ error: String(e), launching: false });
-      showToast("error", `启动失败: ${e}`);
-      emitEvent("launch-ended", { success: false });
-    }
-  },
-
-  startSavedScheme: async (id, revision, accountIds) => {
-    set({ launching: true, progress: {}, results: [], error: null });
-    try {
-      const members = accountIds ?? useGlobalConfig.getState().config?.launch_groups.find(group => group.id === id)?.account_ids ?? [];
-      await flushAccountQuickSettings(members);
-      const results = await invokeCommand<LaunchResult[]>("launch_saved_scheme", { id, revision, accountIds });
-      set({ results, launching: false });
-      results.filter(result => result.error).forEach(result => showToast(result.success ? "warning" : "error", result.error!));
+      for (const result of results) {
+        if (result.error && (notify === "all" || (notify === "warnings" && result.success))) {
+          showToast(result.success ? "warning" : "error", result.error);
+        }
+      }
       emitEvent("launch-ended", { success: results.every(result => result.success) });
     } catch (error) {
+      if (preparing === attempt) preparing = null;
       set({ error: String(error), launching: false });
-      showToast("error", `启动方案失败: ${error}`);
+      showToast("error", failureMessage + "：" + String(error));
       emitEvent("launch-ended", { success: false });
     }
-  },
+  }
 
-  startSchemeLaunch: async (entries: LaunchAccountEntry[]) => {
-    set({ launching: true, progress: {}, results: [], error: null });
-    try {
-      await flushAccountQuickSettings(entries.map(entry => entry.account_id));
-      const results = await invokeCommand<LaunchResult[]>("launch_accounts", { entries });
-      set({ results, launching: false });
+  return {
+    launching: false,
+    progress: {},
+    results: [],
+    error: null,
+    logs: [],
+    drawerOpen: false,
 
-      const hasFailed = results.some((result) => !result.success);
-      results
-        .filter((result) => result.success && result.error)
-        .forEach((result) => showToast("warning", result.error as string));
-      emitEvent("launch-ended", {
-        success: !hasFailed,
-      });
-    } catch (e) {
-      set({ error: String(e), launching: false });
-      showToast("error", `启动方案失败: ${e}`);
-      emitEvent("launch-ended", { success: false });
-    }
-  },
+    startLaunch: accountIds => run(
+      accountIds,
+      () => invokeCommand<LaunchResult[]>("launch_accounts", { accountIds }),
+      "启动失败",
+    ),
 
-  startBattleNetOnly: async (accountIds: string[]) => {
-    set({ launching: true, progress: {}, results: [], error: null });
-    try {
-      const results = await invokeCommand<LaunchResult[]>("launch_battle_net_only", {
-        accountIds,
-      });
-      set({ results, launching: false });
+    startSavedScheme: (id, revision, accountIds, modChoices) => run(
+      accountIds ?? useGlobalConfig.getState().config?.launch_groups.find(group => group.id === id)?.account_ids ?? [],
+      () => invokeCommand<LaunchResult[]>("launch_saved_scheme", { id, revision, accountIds, ...(modChoices ? { modChoices } : {}) }),
+      "启动方案失败", "all",
+    ),
 
-      const hasFailed = results.some((r) => !r.success);
-      emitEvent("launch-ended", { success: !hasFailed });
-    } catch (e) {
-      set({ error: String(e), launching: false });
-      showToast("error", `启动战网失败: ${e}`);
-      emitEvent("launch-ended", { success: false });
-    }
-  },
+    startSchemeLaunch: entries => run(
+      entries.map(entry => entry.account_id),
+      () => invokeCommand<LaunchResult[]>("launch_accounts", { entries }),
+      "启动方案失败",
+    ),
 
-  cancelLaunch: async () => {
-    try {
-      await invokeCommand("cancel_launch");
-    } catch {}
-  },
+    startBattleNetOnly: accountIds => run(
+      null,
+      () => invokeCommand<LaunchResult[]>("launch_battle_net_only", { accountIds }),
+      "启动战网失败", "none",
+    ),
 
-  updateProgress: (p: LaunchProgress) => {
-    set((state) => ({
-      progress: { ...state.progress, [p.account_id]: p },
-    }));
-  },
+    cancelLaunch: async () => {
+      if (preparing) {
+        preparing.cancelled = true;
+        return;
+      }
+      try {
+        await invokeCommand("cancel_launch");
+      } catch (error) {
+        showToast("error", useGlobalConfig.getState().config?.app_language === "en-US"
+          ? 'Could not cancel launch: ' + String(error)
+          : '取消启动失败：' + String(error));
+      }
+    },
 
-  addProgressAndLog: (payload: LaunchProgress) => {
-    set((state) => {
-      const newLogs = [
-        ...state.logs,
-        {
-          timestamp: new Date().toISOString(),
-          account_id: payload.account_id,
-          step: payload.step,
-          status: payload.status,
-          message: payload.message,
-        },
-      ];
-      return {
-        progress: {
-          ...state.progress,
-          [payload.account_id]: payload,
-        },
-        logs: newLogs.length > 200 ? newLogs.slice(-200) : newLogs,
-      };
-    });
-  },
+    updateProgress: event => set(state => ({ progress: applyProgress(state, event) })),
 
-  reset: () => {
-    set({ launching: false, progress: {}, results: [], error: null });
-  },
+    addProgressAndLog: event => set(state => ({
+      progress: applyProgress(state, event),
+      logs: [...state.logs, { ...event, timestamp: new Date().toISOString() }].slice(-200),
+    })),
 
-  addLog: (entry: LaunchLog) => {
-    set((state) => ({ logs: [...state.logs, entry] }));
-  },
+    reset: () => {
+      preparing = null;
+      set({ launching: false, progress: {}, results: [], error: null });
+    },
 
-  clearLogs: () => {
-    set({ logs: [] });
-  },
+    addLog: (entry: LaunchLog) => {
+      set((state) => ({ logs: [...state.logs, entry].slice(-200) }));
+    },
 
-  toggleDrawer: () => {
-    set((state) => ({ drawerOpen: !state.drawerOpen }));
-  },
-}));
+    clearLogs: () => {
+      set({ logs: [] });
+    },
+
+    toggleDrawer: () => {
+      set((state) => ({ drawerOpen: !state.drawerOpen }));
+    },
+  };
+});

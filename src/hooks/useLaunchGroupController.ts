@@ -50,7 +50,7 @@ function createLaunchGroupMember(account: AccountMeta): LaunchGroupMember {
 export function useLaunchGroupController(modCapsulePool?: ModCapsulePool | null) {
   const { config, saving, patch } = useGlobalConfig();
   const { accounts } = useAccounts();
-  const { startSavedScheme } = useLaunch();
+  const startSavedScheme = useLaunch(state => state.startSavedScheme);
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const opening = useRef(0);

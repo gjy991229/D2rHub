@@ -4,6 +4,7 @@ import { PetAdventureAccessory } from "./PetAdventureAccessory";
 import { PetCirclet } from "./PetCirclet";
 import { PetAtmosphereAccessory } from "./PetAtmosphereAccessory";
 import { PetEverydayAccessory } from "./PetEverydayAccessory";
+import { PetHolidayAccessory } from "./PetHolidayAccessory";
 import { PET_FRAME_GEOMETRY } from "./petGeometry";
 
 /** Accessories share native SVG units on the normalized 208 × 135 canvas. */
@@ -13,6 +14,9 @@ export function PetAccessory({ id, frame }: { id: string; frame: PetFrame }) {
   const [eyeLeftX, eyeLeftY, eyeRightX, eyeRightY] = PET_FRAME_GEOMETRY[frame].eyes;
   if (id === "circlet") return <PetCirclet frame={frame} />;
   switch (id) {
+    case "santa-hat": case "jingle-scarf": case "tree-lights": case "ribbon-gift":
+    case "midnight-hat": case "gold-star-bow": case "fireworks-aura": case "midnight-clock":
+      return <PetHolidayAccessory id={id} head={head} pulse={pulse} frame={frame} />;
     case "feather-wings": case "bat-wings": case "butterfly-wings": case "frost-wings": case "clockwork-wings": case "constellation-wings":
     case "dawn-aura": case "moon-aura": case "leaf-aura": case "arcane-aura": case "ember-aura": case "rainbow-aura":
       return <PetAtmosphereAccessory id={id} frame={frame} />;
