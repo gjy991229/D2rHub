@@ -1449,6 +1449,10 @@ async fn launch_accounts_impl(
     crate::hub_mod_settings::synchronize_installed(state.inner());
     if config.rune_audio_enabled {
         for account_id in account_ids {
+            // A one-shot selection must not trigger a persistent Mod upgrade.
+            if once_mods.contains(account_id) {
+                continue;
+            }
             let Ok(original) = AccountManager::load_meta(&config.accounts_dir, account_id) else {
                 continue;
             };

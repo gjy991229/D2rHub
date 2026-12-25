@@ -74,6 +74,7 @@ export function MiniDashboard(props: MiniDashboardProps) {
   const menuId = useId();
   const groups = config?.launch_groups ?? [];
   const group = groups.find(item => item.id === groupId);
+  // Pending choices are keyed by account, never by row order.
   const [temporary, setTemporary] = useState<Map<string, string | null>>(new Map());
   const scopeKey = JSON.stringify([group?.id, group?.revision ?? 0]);
   // Changing schemes or their saved revisions invalidates all pending selections.
@@ -85,6 +86,14 @@ export function MiniDashboard(props: MiniDashboardProps) {
     const selected = temporary.get(id);
     return selected === null ? "" : choices(id).find(c => c.id === selected)?.launch_arguments ?? fallback;
   };
+  useEffect(() => {
+    if (!props.modCapsulePool) return;
+    setTemporary(previous => {
+      const valid = new Map([...previous].filter(([id, value]) => value === null ||
+        compatibleCapsulesForAccount(props.modCapsulePool ?? null, id).some(item => item.id === value && !item.requires_unpack && !item.unpack_recovery_required)));
+      return valid.size === previous.size ? previous : valid;
+    });
+  }, [props.modCapsulePool]);
   const preview = group && { ...group, members: group.members?.map(m => ({ ...m,
     mod_args: effectiveArgs(m.account_id, m.mod_args ?? "") })) };
   const availability = preview ? inspectLaunchGroup(preview, accounts, config, props.modCapsulePool) : null;
