@@ -262,6 +262,52 @@ pub fn graceful_kill_bnet(_timeout_secs: u64) -> bool {
     kill_processes_by_name(&["Battle.net.exe", "Agent.exe"]).is_ok()
 }
 
+/// 失败收尾只关闭本次启动路径的客户端，不连带关闭游戏或其他安装。
+pub(crate) fn close_bnet_for_auth_sync(expected_path: &std::path::Path) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    // 与正常收尾一样，先给战网留出写注册表的时间。
+    std::thread::sleep(Duration::from_millis(1500));
+    let mut system = System::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut shared_auth_conflict = false;
+    loop {
+        if system.refresh_processes(ProcessesToUpdate::All) == 0 {
+            return Err("无法确认战网退出，跳过认证回写".into());
+        }
+        let mut found = false;
+        for process in system.processes().values() {
+            if !process
+                .name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("Battle.net.exe")
+            {
+                continue;
+            }
+            if process
+                .exe()
+                .is_some_and(|actual| executable_paths_match(actual, expected_path))
+            {
+                found = true;
+                process.kill();
+            } else {
+                // 即使其他客户端随后退出，也无法判断共享 UnifiedAuth 属于哪个账号。
+                shared_auth_conflict = true;
+            }
+        }
+        if !found {
+            return if shared_auth_conflict {
+                Err("检测到其他或路径不明的战网客户端，跳过共享认证回写".into())
+            } else {
+                Ok(())
+            };
+        }
+        if Instant::now() >= deadline {
+            return Err("未确认战网退出，跳过认证回写".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// 记录进程快照（用于后续对比判断新进程）
 pub fn snapshot_processes(process_name: String) -> Vec<u32> {
     let mut pids = vec![];
