@@ -1423,53 +1423,9 @@ pub(crate) fn validate_runtime_audio_mod_directory(
             && group.recipe_version
                 < crate::domain::mod_processing::COMBAT_TIME_AUDIO_RECIPE_VERSION
     }) {
-        return Err("此 Mod 缺少累计计时所需的主城和主界面水印。关闭游戏后，通过 Hub 启动以自动升级；也可在 Mod 管理中同名重做。".into());
+        return Err("此 Mod 缺少累计计时所需的主城和主界面水印。如需启用累计计时，请关闭游戏后在 Mod 管理中同名重做。".into());
     }
     Ok(validated.directory)
-}
-
-pub(crate) async fn upgrade_activity_if_needed(
-    app: &tauri::AppHandle,
-    account_id: &str,
-    game: &Path,
-    arguments: &str,
-) -> Result<(), String> {
-    use tauri::Manager;
-    let Some(name) = active_mod_name(arguments)? else {
-        return Ok(());
-    };
-    let Ok(current) = validate_audio_mod_credential(&game.join("mods"), &name) else {
-        return Ok(());
-    };
-    if !current.feature_groups.iter().any(|group| {
-        group.id == "audio_telemetry"
-            && group.recipe_version
-                < crate::domain::mod_processing::AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION
-    }) {
-        return Ok(());
-    }
-    upgrade_audio_mod(
-        app.clone(),
-        app.state::<SharedState>(),
-        account_id.into(),
-        None,
-        Some(name),
-        None,
-        Some(true),
-        Some(true),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None, // include_jcy_inventory
-        None, // nav_mode
-        Some(true),
-    )
-    .await?;
-    Ok(())
 }
 
 pub(crate) fn validate_runtime_feature_directory(

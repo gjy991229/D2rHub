@@ -1447,41 +1447,6 @@ async fn launch_accounts_impl(
         .filter(|session| Some(session.id.as_str()) == session_id);
 
     crate::hub_mod_settings::synchronize_installed(state.inner());
-    if config.rune_audio_enabled {
-        for account_id in account_ids {
-            // A one-shot selection must not trigger a persistent Mod upgrade.
-            if once_mods.contains(account_id) {
-                continue;
-            }
-            let Ok(original) = AccountManager::load_meta(&config.accounts_dir, account_id) else {
-                continue;
-            };
-            let (account, _) =
-                resolve_launch_entry(&config, &plan, &original, false).unwrap_or((original, None));
-            if preflight_account_meta(&config, &account, ContextPurpose::LaunchGame).is_err() {
-                continue;
-            }
-            let Ok(context) =
-                LaunchContext::for_account(&config, &account, ContextPurpose::LaunchGame)
-            else {
-                continue;
-            };
-            if let Err(error) = crate::audio_mod::upgrade_activity_if_needed(
-                &app,
-                account_id,
-                &context.installation.game_directory,
-                &account.mod_args,
-            )
-            .await
-            {
-                let _ = app.emit(
-                    "launch-progress",
-                    LaunchProgress::new(account_id, "mod", "warning", &error),
-                );
-            }
-        }
-    }
-
     // Resolve optional layout once. Account and authentication checks run separately for each member.
     let layout_config = config.clone();
     let layout_state = state.inner().clone();
