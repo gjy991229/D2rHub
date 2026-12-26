@@ -1,0 +1,54 @@
+/* The initial setup shares the main window's 430 × 360 minimum. */
+.app-shell > :has(> .setup-stage) { min-width: 0; min-height: 0; }
+.setup-stage {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: clamp(10px, 3vh, 24px) clamp(12px, 3vw, 24px);
+  align-items: center;
+  justify-content: center;
+}
+.setup-stage .setup-sheet {
+  min-width: 0;
+  max-height: 100%;
+}
+.setup-stage .micro-meta {
+  font-size: max(12px, var(--text-2xs));
+  line-height: 1.5;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.setup-flow {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(12px, 3vh, 20px) clamp(14px, 3vw, 24px);
+  gap: clamp(10px, 2.5vh, 16px);
+}
+.setup-flow > :not(.setup-step-content) { flex-shrink: 0; }
+.setup-flow .setup-step-content {
+  min-height: 0;
+  margin: 0 -6px;
+  padding: 2px 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.setup-flow .setup-skip {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: .18em;
+}
+@media (max-height: 460px) {
+  .setup-flow .setup-heading .micro-meta { display: none; }
+  .setup-flow .setup-heading h1 { font-size: var(--text-md); }
+  .setup-flow .setup-heading .swiss-mark { width: 24px; height: 24px; }
+  .setup-flow .setup-step-content > .rounded-card { padding: 11px; }
+}
+@media (max-width: 530px) {
+  .setup-flow .setup-path-row:has(> :nth-child(3)) { flex-wrap: wrap; }
+  .setup-flow .setup-path-row:has(> :nth-child(3)) > input { flex-basis: 100%; }
+  .setup-flow .setup-steps { gap: 5px; }
+}
+@scope (:root[data-motion="full"]) {
+  .setup-step-content { animation: workspace-arrive var(--motion-change) var(--ease-settle); }
+}

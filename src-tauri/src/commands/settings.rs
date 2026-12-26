@@ -134,6 +134,17 @@ impl AccountGameSettingsRepository for AccountGameSettingsAdapter<'_> {
     }
 }
 
+/// Called only by the preference service, which already holds the account lease.
+pub(super) fn initialize_account_snapshot(
+    state: &SharedState,
+    config: &GlobalConfig,
+    account: &AccountMeta,
+) -> Result<(), AppError> {
+    AccountGameSettingsAdapter { config, state }
+        .snapshot_system_settings(account)
+        .map(|_| ())
+}
+
 /// 获取指定账号的 Settings.json 内容
 #[tauri::command]
 pub fn get_account_settings(

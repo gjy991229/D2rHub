@@ -37,7 +37,8 @@ pub trait AccountRepository: Send + Sync {
 /// Persistence checks required before an account may opt into its private
 /// `Settings.json` snapshot.
 pub trait AccountSettingsPreferenceRepository: AccountRepository {
-    fn ensure_complete_snapshot(&self, account_id: &str) -> Result<(), AppError>;
+    /// Only a missing file returns false. An unreadable or invalid file is an error.
+    fn has_complete_snapshot(&self, account_id: &str) -> Result<bool, AppError>;
 }
 
 pub type GameSettings = HashMap<String, Value>;

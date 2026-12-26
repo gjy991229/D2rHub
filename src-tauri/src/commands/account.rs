@@ -143,15 +143,12 @@ impl AccountRepository for AccountManagerCatalog<'_> {
 }
 
 impl AccountSettingsPreferenceRepository for AccountManagerCatalog<'_> {
-    fn ensure_complete_snapshot(&self, account_id: &str) -> Result<(), AppError> {
+    fn has_complete_snapshot(&self, account_id: &str) -> Result<bool, AppError> {
         let account_dir =
             AccountManager::account_dir_checked(&self.config.accounts_dir, account_id)?;
         let path = account_dir.join("Settings.json");
-        if !path.is_file() {
-            return Err(AppError::FileError(format!(
-                "账号 Settings.json 不存在: {}",
-                path.display()
-            )));
+        if !path_exists(&path)? {
+            return Ok(false);
         }
         let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
         if settings.as_object().is_none_or(|object| object.is_empty()) {
@@ -160,7 +157,7 @@ impl AccountSettingsPreferenceRepository for AccountManagerCatalog<'_> {
                 path.display()
             )));
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -1260,7 +1257,9 @@ pub fn set_settings_customized(
         .ok_or_else(|| AppError::ConfigReadError("尚未完成首次配置".to_string()))?;
     let repository = AccountManagerCatalog::new(&cfg);
     AccountSettingsPreferenceService::new(&repository, state.multi_instance().account_leases())
-        .set_customized(&account_id, customized)
+        .set_or_initialize(&account_id, customized, |account| {
+            crate::commands::settings::initialize_account_snapshot(state.inner(), &cfg, account)
+        })
 }
 
 /// 设置账号的窗口位置（持久化到 account.json）

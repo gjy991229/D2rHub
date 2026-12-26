@@ -628,8 +628,13 @@ function installIpcMock() {
           throw new Error("系统 Settings.json 不存在");
         }
         return accountSettings;
-      case "snapshot_system_settings_to_account":
-        return accountSettings;
+      case "set_settings_customized":
+      case "snapshot_system_settings_to_account": {
+        const { accountId, customized } = payload as { accountId: string; customized?: boolean };
+        const account = accounts.find(entry => entry.id === accountId);
+        if (account) account.has_customized_settings = customized ?? true;
+        return cmd === "set_settings_customized" ? null : accountSettings;
+      }
       case "get_scene_stats":
         return { avg_time: 73.4, total_runs: 218 };
       case "get_mod_capsule_pool":

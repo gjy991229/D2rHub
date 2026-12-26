@@ -138,15 +138,27 @@ describe("window layout library and editor", () => {
     const order = await screen.findByRole("group", { name: "窗口名称" });
     expect(Array.from(order.querySelectorAll("button > span")).map(label => label.textContent)).toEqual(["雷董2", "立山", "山鬼"]);
   });
-  it("discards new and edited local drafts when returning without saving", async () => {
+  it("requires explicit discard when returning and keeps a draft after cancel", async () => {
     render(<Harness layouts={[saved]} />);
     await create();
     fireEvent.click(screen.getByRole("button", { name: "返回布局列表" }));
-    fireEvent.click(screen.getByRole("button", { name: "编辑布局：日常三开" }));
+    fireEvent.click(screen.getByRole("button", { name: "放弃修改" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑布局：日常三开" }));
     fireEvent.change(screen.getByRole("textbox", { name: "布局名称" }), { target: { value: "不保存的名称" } });
     fireEvent.click(screen.getByRole("button", { name: "返回布局列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
+    expect((await screen.findByRole("textbox", { name: "布局名称" }) as HTMLInputElement).value).toBe("不保存的名称");
     expect(latest.window_layouts).toEqual([saved]);
     expect(mocks.persist).not.toHaveBeenCalled();
+  });
+  it("stays in the editor when saving before leaving fails", async () => {
+    mocks.persist.mockResolvedValueOnce(null);
+    render(<Harness />);
+    await create();
+    fireEvent.click(screen.getByRole("button", { name: "返回布局列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并离开" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("草稿已保留");
+    expect(screen.getByRole("textbox", { name: "布局名称" })).toBeTruthy();
   });
   it("keeps a failed save in the editor without adding it to saved configurations", async () => {
     mocks.persist.mockResolvedValueOnce(null);

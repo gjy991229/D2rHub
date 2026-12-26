@@ -32,6 +32,49 @@ beforeEach(() => {
 });
 
 describe("account settings controller", () => {
+  it("restores the saved account preference without requesting a system import", async () => {
+    const { result } = renderHook(() => useAccountSettingsController({
+      accounts,
+      loadAccounts: vi.fn(async () => undefined),
+      renameAccount: vi.fn(async () => true),
+    }));
+    await act(async () => { await result.current.toggleCustomizedSettings("one", false); });
+    await act(async () => { await result.current.toggleCustomizedSettings("one", true); });
+    expect(platform.invokeCommand.mock.calls).toEqual([
+      ["set_settings_customized", { accountId: "one", customized: false }],
+      ["set_settings_customized", { accountId: "one", customized: true }],
+    ]);
+    platform.invokeCommand.mockRejectedValueOnce(new Error("Invalid Settings.json"));
+    await act(async () => { await result.current.toggleCustomizedSettings("one", true); });
+    expect(platform.invokeCommand).toHaveBeenCalledTimes(3);
+    expect(platform.emitEvent).toHaveBeenCalledTimes(2);
+    expect(result.current.snapshotBusy).toBe(false);
+  });
+
+  it("applies pending edits to the restored private snapshot, keeping the other fields", async () => {
+    let active = false;
+    let snapshot = { "Sound Volume": 20, "Framerate Cap": 30 };
+    platform.invokeCommand.mockImplementation(async (command: string, payload: { patch?: Record<string, number> }) => {
+      if (command === "get_account_settings") return active ? snapshot : { "Sound Volume": 60, "Framerate Cap": 120 };
+      if (command === "set_settings_customized") active = true;
+      if (command === "patch_account_settings") {
+        expect(active).toBe(true);
+        snapshot = { ...snapshot, ...payload.patch };
+        return snapshot;
+      }
+      return null;
+    });
+    const { result } = renderHook(() => useAccountSettingsController({
+      accounts, loadAccounts: vi.fn(async () => undefined), renameAccount: vi.fn(async () => true),
+    }));
+    act(() => result.current.setSelectedAccountId("one"));
+    await waitFor(() => expect(result.current.gameSettings["Framerate Cap"]).toBe(120));
+    act(() => result.current.updateGameSetting("Sound Volume", 80));
+    await act(async () => { await result.current.toggleCustomizedSettings("one", true); });
+    expect(result.current.gameSettings).toEqual({ "Sound Volume": 80, "Framerate Cap": 30 });
+    expect(result.current.accountHasChanges).toBe(false);
+  });
+
   it("loads the selected account draft and game settings", async () => {
     const { result } = renderHook(() => useAccountSettingsController({
       accounts,

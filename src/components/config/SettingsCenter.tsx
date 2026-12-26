@@ -35,6 +35,7 @@ import { useMaintenanceController } from "../../features/settings/useMaintenance
 import { useModCapsulePool } from "../../features/modCapsules/useModCapsulePool";
 import { useModFeatureCoordination } from "../../features/settings/useModFeatureCoordination";
 import { useAccountSettingsController } from "../../features/settings/useAccountSettingsController";
+import type { WindowLayoutHandle } from "../../features/windowLayouts/WindowLayoutPanel";
 import { useOptionalModuleController } from "../../features/settings/useOptionalModuleController";
 import { useShortcutBindingController } from "../../features/settings/useShortcutBindingController";
 import {
@@ -110,6 +111,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
   const [navigationSaving, setNavigationSaving] = useState(false);
   const [layoutDraftDirty, setLayoutDraftDirty] = useState(false);
   const [layoutSaving, setLayoutSaving] = useState(false);
+  const layoutPanel = useRef<WindowLayoutHandle>(null);
   const [saveIssue, setSaveIssue] = useState<{ tab: SettingsTabId; message: string } | null>(null);
   useEffect(() => { if (!open) setSaveIssue(null); }, [open]);
   const [profileChanging, setProfileChanging] = useState(false);
@@ -163,6 +165,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
     gameSettingsLoading,
     gameSettingsLoadError,
     gameSettingsSaving,
+    snapshotBusy,
     gameSettingsTab,
     setGameSettingsTab,
     loadGameSettings,
@@ -247,8 +250,9 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
   }, [open, activeTab, detectSavedGamesPath, detectGlobalSavedGamesPath, detectProgramDataAgentPath, detectAppDataRoamingBnetPath]);
 
   // Close / Rollback
-  const handleClose = () => {
-    if (layoutSaving) return;
+  const handleClose = async () => {
+    if (layoutSaving || snapshotBusy || navigationSaveRef.current) return;
+    if (layoutPanel.current && !await layoutPanel.current.confirmLeave()) return;
     if (config && installationPathEditsAreInvalid(committedConfig, config)) {
       setSaveIssue({ tab: "paths", message: "游戏安装目录尚未填写完整。修改仍保留在当前草稿中。" });
       return;
@@ -435,7 +439,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
 
   const accountRegionLabel = (region?: string | null) =>
     region === "KR" ? "亚服" : region === "NA" ? "美服" : region === "EU" ? "欧服" : region === "Global" ? "国际服" : "国服";
-  const saveStatusText = gameSettingsSaving || appearanceApplying || navigationSaving || layoutSaving
+  const saveStatusText = gameSettingsSaving || snapshotBusy || appearanceApplying || navigationSaving || layoutSaving
     ? "保存中"
     : saveIssue ? (settingsLanguage === "en-US" ? "Unsaved draft kept" : "未保存 · 草稿保留")
     : layoutDraftDirty
@@ -445,11 +449,12 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
       : "";
 
   const handleTabChange = async (nextTab: SettingsTabId): Promise<boolean> => {
-    if (layoutSaving || navigationSaveRef.current) return false;
+    if (layoutSaving || snapshotBusy || navigationSaveRef.current) return false;
     if (nextTab === activeTab) {
       if (nextTab === "mod-processing" && !modWorkflow.busy) modWorkflow.actions.openLibrary();
       return true;
     }
+    if (layoutPanel.current && !await layoutPanel.current.confirmLeave()) return false;
     navigationSaveRef.current = true;
     setNavigationSaving(true);
     try {
@@ -503,12 +508,12 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
     >
       {modWorkflow.busy && activeTab !== "mod-processing" && <div className="settings-save-feedback" role="status">
         <span>{settingsLanguage === "en-US" ? "Mod processing continues in the background." : "Mod 正在后台加工，可以继续使用其他设置。"}</span>
-        <button type="button" className="control-btn" onClick={() => setActiveTab("mod-processing")}>{settingsLanguage === "en-US" ? "View progress" : "查看进度"}</button>
+        <button type="button" className="control-btn" onClick={() => void handleTabChange("mod-processing")}>{settingsLanguage === "en-US" ? "View progress" : "查看进度"}</button>
       </div>}
       {saveIssue && <div className="settings-save-feedback" role="alert">
         <p>{settingsLanguage === "en-US" ? "Some changes are unsaved. Your draft is kept while you browse settings." : saveIssue.message}</p>
         <div>
-          <button type="button" className="control-btn" onClick={() => setActiveTab(saveIssue.tab)}>{settingsLanguage === "en-US" ? "Return to edits" : "返回修改处"}</button>
+          <button type="button" className="control-btn" onClick={() => void handleTabChange(saveIssue.tab)}>{settingsLanguage === "en-US" ? "Return to edits" : "返回修改处"}</button>
           <button type="button" className="control-btn" disabled={navigationSaving} onClick={() => void retryPendingSettings()}>{settingsLanguage === "en-US" ? "Retry save" : "重试保存"}</button>
           <button type="button" className="control-btn" disabled={navigationSaving} onClick={() => { setSelectedAccountId(""); setSaveIssue(null); onClose(); }}>{settingsLanguage === "en-US" ? "Discard unsaved changes and close" : "放弃未保存修改并关闭"}</button>
         </div>
@@ -553,6 +558,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
                 gameSettingsTab={gameSettingsTab}
                 setGameSettingsTab={setGameSettingsTab}
                 snapshotSystemSettings={handleSnapshotSystemSettings}
+                snapshotBusy={snapshotBusy}
                 accountNicknameDraft={accountNicknameDraft}
                 setAccountNicknameDraft={setAccountNicknameDraft}
                 onOpenModManager={() => { void handleTabChange("mod-processing"); }}
@@ -573,7 +579,7 @@ export function SettingsCenter({ open, onClose, onReconfigure, onInitializeAccou
             )}
 
             {activeTab === "window-layouts" && config && (
-              <WindowLayoutPanel config={config} updateConfig={updateConfig} persistConfig={persistGlobalDraft} readDraft={getDraft} onDraftChange={setLayoutDraftDirty} onSavingChange={setLayoutSaving} />
+              <WindowLayoutPanel ref={layoutPanel} config={config} updateConfig={updateConfig} persistConfig={persistGlobalDraft} readDraft={getDraft} onDraftChange={setLayoutDraftDirty} onSavingChange={setLayoutSaving} />
             )}
 
             {activeTab === "appearance" && config && (

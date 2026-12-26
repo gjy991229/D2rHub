@@ -114,6 +114,30 @@ it("keeps navigation pending until the isolated draft is committed", async () =>
   expect(screen.getByLabelText("Current section").textContent).toBe("agent");
 });
 
+it("guards both section changes and closing when a window layout is unsaved", async () => {
+  const display = { id: "main", name: "Display", primary: true, scale_factor: 1,
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 }, work_area: { x: 0, y: 0, width: 1920, height: 1040 } };
+  const onClose = vi.fn();
+  await vi.mocked(invokeCommand).withImplementation(
+    async command => command === "get_game_layout_monitors" ? [display] : null,
+    async () => {
+      mount(onClose, "window-layouts");
+      await screen.findByText("已识别 1 台显示器");
+      fireEvent.click(screen.getByRole("button", { name: "新建布局" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "布局名称" }), { target: { value: "日常组队" } });
+      fireEvent.click(screen.getByText("Change section"));
+      fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
+      await act(async () => { expect(await navigation.result).toBe(false); });
+      expect((screen.getByRole("textbox", { name: "布局名称" }) as HTMLInputElement).value).toBe("日常组队");
+      fireEvent.click(screen.getByText("Close settings"));
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "保存并离开" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(useGlobalConfig.getState().config?.window_layouts?.[0].name).toBe("日常组队");
+    },
+  );
+});
+
 it("allows navigation while preserving a failed draft and offering recovery", async () => {
   const patch = vi.fn(async () => { throw new Error("disk full"); });
   useGlobalConfig.setState({ patch });
