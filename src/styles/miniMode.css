@@ -1,16 +1,13 @@
 .app-shell:has(.mini-dashboard) { border-radius: 9px; }
 .app-shell:has(.mini-dashboard)::before { display: none; }
 .mini-dashboard {
-  --mini-bg: color-mix(in srgb, var(--surface-base) 91%, #adb8d2);
-  --mini-head: color-mix(in srgb, var(--surface-card) 90%, #adb8d2);
-  --mini-chip: color-mix(in srgb, var(--surface-control) 90%, #adb8d2);
-  --mini-play: #f1c37f;
-  --mini-on: #74d8ae;
+  --mini-bg: var(--surface-base);
+  --mini-head: var(--surface-card);
+  --mini-chip: var(--chip-surface);
+  --mini-play: var(--cta-bg);
+  --mini-on: var(--success);
   display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
   color: var(--text-primary); background: var(--mini-bg); font-size: 12px;
-}
-:root:not(:is([data-theme="onyx"],[data-theme="midnight"],[data-theme="forest"])) .mini-dashboard {
-  --mini-play: var(--cta-bg); --mini-on: var(--success);
 }
 .mini-dashboard :is(button,select) { font: inherit; color: inherit; cursor: pointer; background: none; border: none; border-radius: 5px; padding: 0; }
 .mini-dashboard button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; }

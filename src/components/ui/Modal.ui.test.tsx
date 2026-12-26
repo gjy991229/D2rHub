@@ -42,9 +42,13 @@ describe("Modal focus management", () => {
 
   it("ignores backdrop click while supporting right click and Escape", () => {
     const close = vi.fn();
-    render(<Modal open onClose={close} title="Settings" closeOnContextMenu closeOnBackdropClick={false}>Settings</Modal>);
+    render(<Modal open onClose={close} title="Settings" closeOnContextMenu closeOnBackdropClick={false}>
+      <input aria-label="Nickname" />
+    </Modal>);
     const dialog = screen.getByRole("dialog");
     fireEvent.click(dialog);
+    expect(fireEvent.contextMenu(screen.getByLabelText("Nickname"))).toBe(true);
+    fireEvent.contextMenu(screen.getByRole("heading", { name: "Settings" }));
     expect(close).not.toHaveBeenCalled();
     fireEvent.contextMenu(dialog);
     fireEvent.keyDown(window, { key: "Escape" });

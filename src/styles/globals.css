@@ -10,7 +10,7 @@
 
 html, body, #root {
   height: 100%;
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
     "Microsoft YaHei", "PingFang SC", sans-serif;
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
@@ -162,31 +162,17 @@ html, body, #root {
 @keyframes fade-in { from{opacity:0} to{opacity:1} }
 @keyframes scale-in { from{opacity:0;transform:scale(.96)} to{opacity:1;transform:scale(1)} }
 @keyframes slide-up { from{opacity:0;transform:translateY(8px)} to{opacity:1;transform:translateY(0)} }
-@keyframes slide-in-right { from{opacity:0;transform:translateX(8px)} to{opacity:1;transform:translateX(0)} }
-
-.modal-backdrop { animation: fade-in var(--duration-fast) ease-out; }
-.modal-content { animation: modal-zoom-in var(--motion-enter) var(--ease-settle) forwards; }
-.modal-backdrop-exit { animation: fade-out 180ms ease-in forwards; }
-.modal-content-exit { animation: modal-zoom-out 180ms ease-in forwards; }
-
-@keyframes modal-zoom-in {
-  from { opacity: 0; transform: scale(0.985) translateY(4px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+/* One fade for the whole dialog. Transitions can reverse without snapping on a fast reopen. */
+.modal-backdrop { transition: opacity var(--motion-change) var(--ease-settle); }
+.modal-content { transition: transform var(--motion-enter) var(--ease-settle); }
+.modal-backdrop-exit { pointer-events: none; opacity: 0; transition: opacity var(--motion-exit) var(--ease-leave); }
+.modal-content-exit { transform: translateY(3px) scale(.995); transition: transform var(--motion-exit) var(--ease-leave); }
+@starting-style {
+  .modal-backdrop { opacity: 0; }
+  .modal-content { transform: translateY(6px) scale(.99); }
 }
-@keyframes fade-out { from{opacity:1} to{opacity:0} }
-@keyframes modal-zoom-out {
-  from { opacity: 1; transform: scale(1) translateY(0); }
-  to { opacity: 0; transform: scale(0.99) translateY(3px); }
-}
-.toast-enter { animation: slide-in-right 280ms var(--ease-out-expo); }
+.toast-enter { animation: slide-up var(--motion-enter) var(--ease-settle); }
 .animate-slide-up { animation: slide-up var(--duration-normal) var(--ease-out-expo); }
-
-/* ── Card entrance stagger ── */
-@keyframes card-in {
-  0% { opacity: 0; transform: translateY(12px) scale(0.98); }
-  100% { opacity: 1; transform: translateY(0) scale(1); }
-}
-.animate-card-in { animation: card-in var(--duration-slow) var(--ease-out-expo) both; }
 
 /* ── Pulse glow for progress ── */
 @keyframes pulse-glow {
@@ -417,14 +403,14 @@ html, body, #root {
 }
 
 .hig-badge {
-  height: 17px;
+  min-height: 20px;
   padding: 0 6px;
   border-radius: 5px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 9px;
-  font-weight: 820;
+  font-size: var(--text-caption);
+  font-weight: 500;
   line-height: 1;
   letter-spacing: 0;
   border: 1px solid var(--border-default);
@@ -1247,9 +1233,9 @@ html, body, #root {
 
 .micro-meta {
   color: var(--text-muted);
-  font-size: 10px;
-  font-weight: 660;
-  line-height: 1.1;
+  font-size: var(--text-caption);
+  font-weight: 400;
+  line-height: 1.5;
 }
 
 .line-input,
@@ -1921,7 +1907,7 @@ html, body, #root {
   overflow: hidden;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  background: var(--surface-control, var(--input-bg));
+  background: var(--input-bg);
 }
 
 .combo-field select,
@@ -1950,7 +1936,12 @@ html, body, #root {
   overflow: hidden;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  background: var(--surface-control, var(--input-bg));
+  background: var(--input-bg);
+}
+
+:is(.combo-input, .combo-field):focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / .12);
 }
 
 .combo-input input {
@@ -2272,7 +2263,7 @@ html, body, #root {
   box-shadow: none;
 }
 
-:is([data-theme="onyx"], [data-theme="midnight"], [data-theme="forest"]) .modal-content {
+:is([data-theme="onyx"], [data-theme="midnight"], [data-theme="forest"]) .modal-surface {
   background: var(--surface-modal) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -2366,6 +2357,15 @@ html, body, #root {
 .tz-forecast-list {
   overscroll-behavior: contain;
 }
+.tz-forecast-section {
+  padding-block: 6px;
+  font-size: var(--text-caption);
+  line-height: 1.5;
+}
+.tz-forecast-section:first-child { padding-top: 1px; }
+.tz-forecast-section:last-child { padding-bottom: 0; }
+.tz-forecast-section > * + * { margin-top: 3px; }
+.tz-forecast-section > div:last-child span span { font-weight: 600; }
 
 @keyframes overlay-drop-pill-emphasis {
   0% {

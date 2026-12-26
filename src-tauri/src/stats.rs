@@ -1780,6 +1780,7 @@ pub fn open_stats_page(
         api_port,
         &api_token,
         "sand",
+        config.ui_motion == crate::domain::config::UiMotion::Reduced,
     );
 
     // 4. 写入 stateData/stats.html（使相对路径 img/ 可用）

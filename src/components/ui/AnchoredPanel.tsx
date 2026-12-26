@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
+import { useExitPresence } from "../../hooks/useExitPresence";
 
 interface Props {
   open: boolean;
@@ -20,14 +21,7 @@ export function AnchoredPanel({ open, anchor, title, onClose, children, classNam
   closeRef.current = onClose;
   const titleId = useId();
   const [position, setPosition] = useState({ left: 16, top: 16 });
-  const [mounted, setMounted] = useState(open);
-
-  useEffect(() => {
-    if (open) { setMounted(true); return; }
-    if (!mounted) return;
-    const timeout = window.setTimeout(() => setMounted(false), 100);
-    return () => window.clearTimeout(timeout);
-  }, [open, mounted]);
+  const mounted = useExitPresence(open, panel);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -83,7 +77,7 @@ export function AnchoredPanel({ open, anchor, title, onClose, children, classNam
     };
   }, [open, anchor]);
 
-  if (!open && !mounted) return null;
+  if (!mounted) return null;
   return createPortal(
     <div ref={panel} role="dialog" aria-labelledby={titleId} tabIndex={-1} aria-hidden={!open} inert={!open}
       className={`anchored-panel ${open ? "" : "anchored-panel-closing"} ${className}`}

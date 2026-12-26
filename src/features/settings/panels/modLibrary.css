@@ -96,13 +96,19 @@
 
 
 
-.mod-catalog-editions { display: inline-flex; gap: 2px; padding: 3px; margin-bottom: 6px; border-radius: 7px; background: var(--surface-hover); }
+.mod-catalog-editions { display: inline-flex; max-width: 100%; flex-wrap: wrap; gap: 2px; padding: 3px; margin-bottom: 6px; border-radius: 8px; background: var(--segment-track); }
 .mod-catalog-editions button { min-height: 28px; padding: 4px 12px; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted); font-size: var(--text-xs); font-weight: 500; }
-.mod-catalog-editions button[aria-selected="true"] { background: var(--surface-card); color: var(--text-primary); }
+.mod-catalog-editions button[aria-selected="true"] { color: var(--text-primary); }
 .mod-catalog-editions button:disabled { opacity: .5; cursor: not-allowed; }
 .mod-library-custom-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.mod-library .mod-catalog-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; min-width: 0; align-items: stretch; }
-.mod-library-entry { border: 1px solid var(--border-default); border-radius: 8px; padding: 16px; min-width: 0; background: transparent; }
+.mod-library .mod-catalog-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; min-width: 0; align-items: stretch; }
+.mod-library-entry { border: 1px solid var(--border-default); border-radius: var(--radius-card); padding: 16px; min-width: 0; background: transparent; }
+[data-mod-view=cards] .mod-library-entry { container-type: inline-size; }
+@container (max-width: 370px) {
+  [data-mod-view=cards] .mod-library-entry-summary { grid-template-columns: 20px minmax(0,1fr); }
+  [data-mod-view=cards] .mod-entry-actions { grid-column: 2; }
+}
+.mod-entry-actions .lucide-chevron-down { transition: transform var(--motion-change) var(--ease-settle); }
 .mod-library-entry[data-expanded="true"] { grid-column: 1 / -1; }
 .mod-library-entry-summary { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; align-items: start; }
 .mod-library-entry-summary > svg { margin-top: 3px; color: var(--text-muted); }

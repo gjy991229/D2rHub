@@ -621,7 +621,7 @@ export function AccountGridItem({
   return (
     <div
       onClick={isSelectionMode ? handleCardClick : undefined}
-      className="spatial-tile group account-tile flex min-h-[152px] flex-col animate-card-in"
+      className="spatial-tile group account-tile flex min-h-[152px] flex-col"
       data-expanded={expanded ? "true" : "false"}
       data-selected={selected ? "true" : "false"}
       data-batch-selected={runtimeStatus?.selected || undefined}
@@ -700,6 +700,7 @@ export function AccountGridItem({
           </div>
           <AccountStatusLight
             name={display} running={account.is_running}
+            needsSetup={!account.initialized}
             issue={!account.initialized ? "账号尚未初始化" : tokenMigrationRequired ? "请先迁移为 Token 直启" : null}
             {...runtimeStatus}
             english={english}
@@ -731,7 +732,6 @@ export function AccountGridItem({
             />
           )}
           {tokenMigrationRequired && <span className="hig-badge hig-badge-gold">{english ? "Token migration" : "需迁移 Token"}</span>}
-          {!account.initialized && <span className="hig-badge hig-badge-red">{english ? "Not initialized" : "未初始化"}</span>}
           {account.initialized && isSelectionMode && (
             <span className="hig-badge config-chip hig-badge-blue">
               {english ? "Scheme settings" : "方案画质"}

@@ -11,5 +11,13 @@
 .account-status-dot { position: relative; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); opacity: .4; }
 .account-status-dot[data-running=true] { background: var(--success, #66b88a); opacity: 1; }
 .account-status-dot[data-error=true] { background: var(--error, #df7474); opacity: 1; }
+.account-status-dot[data-pending=true] { background: var(--warning); opacity: 1; }
+:root[data-theme] .account-status-control:has([data-pending=true]) .account-status-label { color: var(--warning); }
+@keyframes account-working { 50% { opacity: .42; } }
+:root[data-motion=full] .account-status-dot[data-busy=true] {
+  background: var(--accent);
+  opacity: 1;
+  animation: account-working 1.2s ease-in-out infinite;
+}
 /* Selection belongs to the checkbox; the passive dot keeps its runtime meaning. */
 .account-status-dot[data-selection] { opacity: 1; }

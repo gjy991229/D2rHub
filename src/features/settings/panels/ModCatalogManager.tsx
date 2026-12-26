@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, FolderOpen, LayoutGrid, Rows3, Layers3, PackageOpen, PackagePlus, Plus, RefreshCw, Trash2, X } from "lucide-react";
 
 import { ProgressBar } from "../../../components/ui/ProgressBar";
+import { useSelectionMotion } from "../../../hooks/useSelectionMotion";
 import { Button } from "../../../components/ui/Button";
 import { ModResourceLibrary } from "./ModResourceLibrary";
 import { ModCatalogEntry } from "./ModCatalogEntry";
@@ -78,6 +79,9 @@ export function ModCatalogManager({ catalog, accounts, autoOpenAdd, initialEditi
     try { localStorage.setItem("hub-installed-mod-view", next); } catch { /* Use the in-memory preference. */ }
   };
   const [generateOpen, setGenerateOpen] = useState(false);
+  const libraryTabs = useSelectionMotion<HTMLDivElement>(generateOpen ? "downloads" : "installed");
+  const editions = useSelectionMotion<HTMLDivElement>(edition);
+  const viewButtons = useSelectionMotion<HTMLDivElement>(view);
   const [downloadBusy, setDownloadBusy] = useState(false);
   const operationLock = useRef(false);
   const [operationBusy, setOperationBusy] = useState(false);
@@ -152,11 +156,11 @@ export function ModCatalogManager({ catalog, accounts, autoOpenAdd, initialEditi
       </ModPageHeader>
 
       <div className="mod-library-navigation">
-        <div className="section-nav" role="group" aria-label={isEnglish ? "Mod library views" : "Mod 库视图"}>
+        <div ref={libraryTabs} className="section-nav" role="group" aria-label={isEnglish ? "Mod library views" : "Mod 库视图"}>
           <button type="button" aria-pressed={!generateOpen} onClick={() => setGenerateOpen(false)}>{isEnglish ? "Installed" : "已安装"}</button>
           <button type="button" aria-pressed={generateOpen} onClick={() => setGenerateOpen(true)}>{isEnglish ? "Downloads & updates" : "下载与更新"}</button>
         </div>
-        <div className="mod-catalog-editions" role="tablist" aria-label={copy.editions}>
+        <div ref={editions} className="mod-catalog-editions" role="tablist" aria-label={copy.editions}>
           {(["CN", "Global", "Steam"] as const).map((value) => (
             <button key={value} type="button" role="tab" aria-selected={edition === value} disabled={downloadBusy} onClick={() => { setEdition(value); setAddOpen(false); setAddDraft(""); }}>
               {value === "Steam" ? "Steam" : value === "CN" ? copy.cn : copy.global}
@@ -173,7 +177,7 @@ export function ModCatalogManager({ catalog, accounts, autoOpenAdd, initialEditi
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setGenerateOpen(false); setAddOpen(true); setAddDraft(""); }}>
           <Plus size={13} />{isEnglish ? "Custom launch preset" : "自定义启动预设"}
         </Button>
-        <div className="roster-views" role="group" aria-label={isEnglish ? "Installed Mod view" : "已安装 Mod 视图"}>
+        <div ref={viewButtons} className="roster-views" role="group" aria-label={isEnglish ? "Installed Mod view" : "已安装 Mod 视图"}>
           {([["cards", isEnglish ? "Cards" : "卡片", LayoutGrid], ["list", isEnglish ? "List" : "列表", Rows3]] as const).map(([id, label, Icon]) =>
             <button key={id} type="button" title={label} aria-label={label} aria-pressed={view === id} onClick={() => changeView(id)}>
               <Icon size={15} aria-hidden="true" />

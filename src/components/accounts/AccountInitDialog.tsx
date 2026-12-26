@@ -653,7 +653,7 @@ function AccountWizard({ open, onClose, onDone, updateAccount, reinitializeAccou
           </li>)}
         </ol>}
         {stage > 0 && <div className="account-init-summary"><span className="account-init-avatar"><UserRound size={17} /></span><strong>{nickname}</strong><span className="account-init-summary-region"><Globe2 size={13} />{regionLabel}</span></div>}
-        {!bnetRunning && <header className="account-init-heading">
+        {!bnetRunning && <header key={stage} className="account-init-heading">
           <h3 ref={headingRef} tabIndex={-1}>{stage === 0 ? copy.profileTitle : stage === 1 ? copy.authTitle : copy.connectTitle}</h3>
           <p>{stage === 0 ? copy.profileDescription : stage === 1 ? copy.authDescription : addingSteam ? (en ? "Enter your Steam login and password." : "填写 Steam 登录名和密码。") : copy.connectDescription}</p>
         </header>}

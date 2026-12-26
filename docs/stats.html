@@ -27,8 +27,8 @@
     @media(max-width:760px){:root{--header:44px}.app-header{padding:0 12px}.product-area,.brand-divider,.sync-state{display:none}.layout{padding:12px}.intro{align-items:flex-start;flex-direction:column;gap:10px}.tabs{width:100%}.tab{flex:1;padding-inline:6px}.strategy-panel{grid-template-columns:1fr}.filters{top:calc(var(--header) + 6px);border-radius:var(--radius-md)}.filters-body{flex-wrap:nowrap;overflow-x:auto}.filter-field{min-width:132px}.outlier-settings{min-width:300px}.filter-summary{max-width:36vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.kpi-strip{grid-template-columns:repeat(2,1fr);gap:8px}.kpi{border-radius:var(--radius-md)}.rune-summary{grid-template-columns:repeat(2,1fr)}.rune-tier:nth-child(2){border-right:0}.rune-tier:nth-child(-n+2){border-bottom:1px solid var(--border-default)}.rune-matrix{grid-template-columns:repeat(4,minmax(58px,1fr))}.report-dialog{width:calc(100vw - 16px);max-height:calc(100vh - 16px)}.report-shell{display:flex;height:calc(100vh - 18px);flex-direction:column}.report-controls{flex:0 0 min(54vh,540px);padding:18px 18px 0;border-right:0;border-bottom:1px solid var(--border-default)}.report-copy,.report-facts,.report-privacy{display:none}.report-actions{margin-inline:-18px;padding-inline:18px}.report-preview{min-height:0;padding:18px 34px}}
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important}}
 
-    /* Dark editorial palette; the default sand palette matches the app theme. */
-    :root{--surface-base:#211e1b;--surface-glass:#292521;--surface-card:#2b2723;--surface-tile:#302b26;--surface-tile-soft:#292521;--surface-control:#342e28;--surface-hover:#3b332c;--surface-active:#45382f;--border-default:#51463d;--border-strong:#756458;--text-primary:#f4eee5;--text-secondary:#d5c7b7;--text-muted:#b4a596;--accent:#d79174;--accent-rgb:215 145 116;--info:#d79174;--warning:#d9b263;--shadow-card:none}
+    /* Match the app's Onyx surfaces. Keep the standalone page's Sand default. */
+    :root{--surface-base:#191d1a;--surface-glass:#1e231f;--surface-card:#252a26;--surface-tile:#252a26;--surface-tile-soft:#1e231f;--surface-control:#303631;--surface-hover:#323933;--surface-active:#3a443b;--border-default:#404740;--border-strong:#6d786a;--text-primary:#f0f3ee;--text-secondary:#ced3cc;--text-muted:#b8bfb7;--accent:#c2d2be;--accent-rgb:194 210 190;--info:#adc9dd;--warning:#d9b263;--shadow-card:none}
     [data-theme="sand"]{color-scheme:light;--surface-base:#f1eeea;--surface-glass:#f7f4ef;--surface-card:#fcfaf6;--surface-tile:#fcfaf6;--surface-tile-soft:#f7f4ef;--surface-control:#f7f4ef;--surface-hover:#e9e3da;--surface-active:#e0d8cd;--border-default:#d6cfc5;--border-strong:#a3998b;--border-focus:#75634f;--text-primary:#34302b;--text-secondary:#625b52;--text-muted:#756c60;--accent:#75634f;--accent-rgb:117 99 79;--cta-text:#fcfaf6;--success:#34c759;--warning:#c87800;--danger:#ff3b30;--info:#1684b8;--violet:#7e22ce;--shadow-card:none}
     .intro h1{font-family:Georgia,"Songti SC",serif;font-size:32px;letter-spacing:-.8px}.layout{padding-top:28px}.panel{box-shadow:none}.kpi strong,.kpi-value{font-family:Georgia,serif}.editorial-insight{border-left:3px solid var(--accent);padding:10px 18px;margin:0 0 20px;color:var(--text-secondary);font-size:14px;line-height:1.8}.explorer-grid{display:grid;grid-template-columns:minmax(240px,1fr) minmax(300px,2fr);gap:18px;margin-bottom:18px}.scene-orbit{display:flex;align-items:center;gap:18px;flex-wrap:wrap}.scene-orbit svg{width:160px;flex:0 0 160px}.orbit-legend{display:grid;gap:6px;flex:1;min-width:120px}.orbit-legend button{text-align:left;white-space:normal;height:auto;padding:7px}.run-dot{cursor:pointer;stroke:var(--surface-card);stroke-width:1.5}.run-dot:hover,.run-dot:focus{stroke:var(--text-primary);stroke-width:3;outline:none}.run-detail{min-height:55px;padding:10px 14px;background:var(--surface-tile);border-radius:8px;color:var(--text-secondary)}.explorer-chart svg{width:100%;height:auto;display:block}.explorer-note{font-size:11px;color:var(--text-muted)}
     @media(max-width:900px){.explorer-grid{grid-template-columns:1fr}.intro h1{font-size:26px}}
@@ -36,11 +36,11 @@
     /* Editorial layout: scope, conclusions, metrics, trend, then supporting detail. */
     :root { --header: 54px; --radius-card: 8px; --radius-md: 6px; --radius-sm: 5px; --workspace-serif: Georgia, "STZhongsong", "Songti SC", SimSun, serif; --clay: #cc785c; --clay-deep: #ad5f49; }
     [data-theme="sand"] { --info: #ad5f49; --violet: #7656a4; }
-    body { font-size: 13px; line-height: 1.75; }
+    body { font: 400 13px/1.75 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif; }
     .app-header { height: var(--header); padding: 0 max(24px, calc((100vw - 1160px) / 2)); background: var(--surface-base); border-bottom-color: var(--border-default); }
     .brand { gap: 10px; }
     .swiss-mark { width: 22px; height: 22px; border: 0; background: transparent; color: var(--clay-deep); border-radius: 0; }
-    .brand-name { font: 600 20px var(--workspace-serif); color: var(--text-primary); letter-spacing: -.5px; }
+    .brand-name { font: 650 17px/1.3 "Segoe UI",sans-serif; color: var(--text-primary); letter-spacing: -.4px; }
     .product-area, .sync-state { font-size: 10px; font-weight: 400; }
     .header-actions { gap: 8px; }
     .button { height: 33px; padding: 0 12px; background: transparent; font-size: 12px; font-weight: 500; border-radius: 6px; }
@@ -51,7 +51,7 @@
     .button-danger { color: var(--danger); background: color-mix(in srgb, var(--danger) 4%, var(--surface-base)); }
     .layout { display: block; width: min(1160px, calc(100% - 96px)); padding: 28px 0 56px; margin: 0 auto; }
     .intro { display: flex; flex-direction: column; align-items: stretch; gap: 22px; padding: 0; margin: 0; }
-    .intro h1 { font: 500 32px/1.4 var(--workspace-serif); letter-spacing: -.025em; }
+    .intro h1 { font-size: 26px; font-weight: 600; line-height: 1.4; font-family: inherit; letter-spacing: -.025em; }
     .intro p { max-width: 80ch; margin: 9px 0 0; font-size: 12px; font-weight: 400; line-height: 1.9; }
     .tabs { width: 100%; gap: 26px; border-bottom: 1px solid var(--border-default); }
     .tab { height: 39px; padding: 0 1px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--text-muted); font-size: 12px; font-weight: 500; }
@@ -64,7 +64,7 @@
     .filters-body { margin-top: 16px; padding: 16px 0 4px; gap: 12px; }
     .filter-field { flex-basis: 145px; min-width: 122px; }
     .filter-field label { margin-bottom: 6px; font-size: 11px; font-weight: 500; }
-    .control { height: 35px; padding: 0 10px; background: var(--surface-control); font-size: 12px; font-weight: 400; border-radius: 6px; }
+    .control { height: 36px; padding: 0 10px; background: var(--surface-card); font-size: 13px; font-weight: 400; border-radius: 7px; }
     .control:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgb(var(--accent-rgb)/.08); }
     .outlier-settings { gap: 10px; flex-basis: 310px; }
     .outlier-filter, .outlier-threshold { min-height: 40px; padding: 7px 10px; background: transparent; }
@@ -239,11 +239,18 @@
     .kpi strong {font-variant-numeric:tabular-nums;letter-spacing:-.035em;font-size:clamp(20px,3vw,34px);line-height:1.22}
     .heat-grid button:not(:disabled):focus-visible {outline:2px solid currentColor;outline-offset:2px}
     .activity-card {border-radius:14px}
-    @media(prefers-reduced-motion:no-preference){.heat-grid button:not(:disabled){transition:transform 130ms ease-out}.heat-grid button:not(:disabled):hover{transform:scale(1.12)}}
+    @keyframes stats-arrive { from { opacity: .65; translate: 0 4px; } }
+    @media(prefers-reduced-motion:no-preference){
+      body[data-motion="full"] .view:not([hidden]) { animation: stats-arrive 170ms cubic-bezier(.2,.76,.24,1); }
+      body[data-motion="full"] .heat-grid button:enabled { transition: transform 130ms ease-out; }
+      body[data-motion="full"] .heat-grid button:enabled:hover { transform: scale(1.08); }
+      body[data-motion="full"] :is(.control,.button,.tab) { transition: color 150ms, background-color 150ms, border-color 150ms; }
+    }
+    body[data-motion="reduced"] * { animation: none!important; transition: none!important; scroll-behavior: auto!important; }
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
   </style>
 </head>
-<body>
+<body data-motion="{{STATS_MOTION}}">
   <header class="app-header"><div class="brand"><span class="swiss-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m7 16 4-5 4 3 5-7"/></svg></span><span class="brand-name">D2RHub</span><span class="brand-divider" aria-hidden="true"></span><span class="product-area">声纹数据中心</span></div><div class="header-actions"><span class="sync-state" id="sync-state">本地数据</span><button class="button button-primary button-small" id="open-report" type="button">生成图片战报</button><button class="button button-small" id="theme-toggle" type="button">浅色</button><button class="button button-small" id="refresh-data" type="button">刷新</button></div></header>
   <main class="layout">
     <div class="intro"><div><h1>战斗时间与掉落</h1><p>主城与主界面暂停计时。崔凡克和混沌魔殿同时记录每次到访的时长。</p></div><nav class="tabs" role="tablist" aria-label="统计视图"><button class="tab" role="tab" aria-selected="true" data-view="overview">总览</button><button class="tab" role="tab" aria-selected="false" data-view="runes">符文</button><button class="tab" role="tab" aria-selected="false" data-view="observations">声纹观测</button><button class="tab" role="tab" aria-selected="false" data-view="records">时间记录</button></nav></div>

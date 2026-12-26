@@ -400,12 +400,12 @@ function TerrorZoneInfo({
   const lootTierLabel = useEnglish ? "Loot tier" : "财富等级";
 
   return (
-    <section className="tz-forecast-section min-w-0 py-2 first:pt-0 last:pb-0" aria-label={label}>
+    <section className="tz-forecast-section min-w-0" aria-label={label}>
       <div className="flex items-center justify-between gap-2">
-        <span className={`text-xs font-semibold ${current ? "text-[var(--tz-accent)]" : "text-text-secondary"}`}>
+        <span className={current ? "font-semibold text-[var(--tz-accent)]" : "text-text-secondary"}>
           {label}
         </span>
-        <span className="text-2xs font-mono font-semibold text-text-muted tabular-nums">
+        <span className="font-medium text-text-muted tabular-nums">
           {zone.display_time}
         </span>
       </div>
@@ -414,7 +414,7 @@ function TerrorZoneInfo({
         className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"
       >
         <span
-          className={`max-w-full shrink-0 truncate text-md font-bold leading-tight ${current ? "text-[var(--tz-accent)]" : "text-text-primary"}`}
+          className="max-w-full shrink-0 truncate text-md text-text-primary font-semibold leading-tight tracking-tight"
           title={locationDetail}
         >
           {locationName}
@@ -424,7 +424,7 @@ function TerrorZoneInfo({
           {zone.immunities.map((immunity) => (
             <span
               key={immunity.code}
-              className="inline-flex h-4 w-4 items-center justify-center rounded-[5px] text-[9px] font-black leading-none"
+              className="inline-flex h-4 w-4 items-center justify-center rounded-[5px] text-[10px] font-semibold leading-none"
               style={{
                 backgroundColor: immunity.color,
                 color: getImmunityTextColor(immunity.code),
@@ -439,13 +439,13 @@ function TerrorZoneInfo({
       </div>
 
       {showLocationDetail && (
-        <p className="mt-1 truncate text-xs font-medium text-text-muted" title={locationDetail}>
+        <p className="mt-1 truncate text-text-muted" title={locationDetail}>
           {locationDetail}
         </p>
       )}
 
       <div
-        className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs font-semibold text-text-secondary"
+        className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-text-secondary"
       >
         <span className="whitespace-nowrap">
           {expTierLabel}:<span className="ml-0.5 text-text-primary">{zone.tier_exp}</span>
@@ -1970,15 +1970,15 @@ export function Overlay() {
           </>
         )}
         {!isStatsOverlay && (
-          <section className="tz-expanded-layout flex min-h-0 flex-1 flex-col px-0.5" aria-labelledby="tz-overlay-heading">
+          <section className="tz-expanded-layout flex min-h-0 flex-1 flex-col" aria-labelledby="tz-overlay-heading">
             <header className="shrink-0 pb-2">
-              <h2 id="tz-overlay-heading" className="text-sm font-bold text-text-primary">
+              <h2 id="tz-overlay-heading" className="text-xs font-semibold text-text-secondary">
                 {terrorZoneTitle}
               </h2>
             </header>
 
             {hasTerrorZoneData ? (
-              <div className="tz-forecast-list min-h-0 flex-1 overflow-y-auto pr-1">
+              <div className="tz-forecast-list min-h-0 flex-1 overflow-y-auto">
                 {currentTerrorZone && (
                   <TerrorZoneInfo
                     current
