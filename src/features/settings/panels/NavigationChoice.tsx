@@ -1,11 +1,10 @@
-import { navigationModes, type NavMode } from "../../mods/featureContract";
+import { navigationModeLabel, navigationModes, type NavMode } from "../../mods/featureContract";
 import { ModFeatureChoice } from "./ModFeatureChoice";
 
 export function NavigationChoice({ en, available, disabled, mode, onChange }: {
   en: boolean; available: boolean; disabled: boolean; mode?: NavMode; onChange: (mode: NavMode) => void;
 }) {
   const enabled = !!mode && mode !== "Off";
-  const labels = en ? ["Full screen", "Minimap", "Above character", "At feet"] : ["全屏", "小地图", "头顶", "脚下"];
   return <div className="mod-feature-with-options">
     <ModFeatureChoice title={en ? "D2RNav navigation and monster markers" : "D2RNav 导航与怪物标记"}
       detail={!available ? (en ? "Requires a newer processor." : "需使用支持导航的加工器。")
@@ -16,7 +15,7 @@ export function NavigationChoice({ en, available, disabled, mode, onChange }: {
     {enabled && <div className="mod-feature-options">
       <label>{en ? "Navigation mode" : "导航模式"}
         <select className="settings-input" value={mode} disabled={disabled || !available} onChange={event => onChange(event.target.value as NavMode)}>
-          {navigationModes.map((value, i) => <option key={value} value={value}>{labels[i]}</option>)}
+          {navigationModes.map(value => <option key={value} value={value}>{navigationModeLabel(value, en)}</option>)}
         </select>
       </label>
     </div>}

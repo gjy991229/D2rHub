@@ -1,8 +1,8 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { showToast } from "../ui/Toast";
-import { AlertCircle, ChevronDown, Copy, Trash2 } from "lucide-react";
+import { AlertCircle, ChevronDown, Copy, Trash2, X } from "lucide-react";
 import { useState, useEffect, useId, useRef } from "react";
-import { useLaunch, type LaunchLog } from "../../store/launch";
+import { useLaunch, type LaunchLog, type RetryLaunch } from "../../store/launch";
 import type { AccountMeta } from "../../store/types";
 import "./launchProgress.css";
 
@@ -15,10 +15,41 @@ interface Props {
 }
 
 // Subscribe at the leaf so incoming log messages do not rerender the dashboard.
-export function LaunchActivity(props: Omit<Props, "logs" | "onClear">) {
+interface ActivityProps extends Omit<Props, "logs" | "onClear"> {
+  eligible: readonly string[];
+  retryDisabled: boolean;
+  onRetry: (ids: string[], dispatch: RetryLaunch) => Promise<void>;
+}
+
+export function LaunchActivity({ eligible, retryDisabled, onRetry, ...props }: ActivityProps) {
   const logs = useLaunch(state => state.logs);
   const clearLogs = useLaunch(state => state.clearLogs);
-  return <LaunchProgressView {...props} logs={logs} onClear={clearLogs} />;
+  const results = useLaunch(state => state.results);
+  const retry = useLaunch(state => state.retryFailed);
+  const dismiss = useLaunch(state => state.reset);
+  const en = props.language === "en-US";
+  const failed = results.filter(row => !row.success);
+  const ids = failed.map(row => row.account_id).filter(id => eligible.includes(id));
+  const names = failed.map(row => props.accounts.find(a => a.id === row.account_id)?.display_name || row.account_id);
+  return <>
+    {retry && <div className="launch-receipt" data-i18n-skip>
+      <span role="status">
+        <strong>{en ? `${results.length - failed.length} started · ${failed.length} failed`
+          : `已启动 ${results.length - failed.length} · 失败 ${failed.length}`}</strong>
+        <span title={names.join(", ")}>{names.join(en ? ", " : "、")}</span>
+      </span>
+      <button className="control-btn" type="button" disabled={retryDisabled || !ids.length}
+        title={ids.length ? props.accounts.filter(a => ids.includes(a.id)).map(a => a.display_name || a.id).join(", ")
+          : en ? "No stopped, ready accounts" : "暂无未运行且可启动的账号"}
+        onClick={() => void onRetry(ids, retry)}>
+        {en ? `Retry failed (${ids.length})` : `重试失败账号（${ids.length}）`}
+      </button>
+      <button type="button" className="icon-btn" aria-label={en ? "Dismiss launch result" : "收起启动结果"} onClick={dismiss}>
+        <X size={15} />
+      </button>
+    </div>}
+    <LaunchProgressView {...props} logs={logs} onClear={clearLogs} />
+  </>;
 }
 
 export function LaunchProgressView({ accounts, logs, onClear, revealRevision = 0, language }: Props) {
@@ -153,7 +184,7 @@ export function LaunchProgressView({ accounts, logs, onClear, revealRevision = 0
         id={logId}
         aria-hidden={!expanded}
         inert={!expanded}
-        className="transition-all duration-300 ease-in-out grid"
+        className="launch-activity-content grid"
         style={{
           gridTemplateRows: expanded ? "1fr" : "0fr",
           opacity: expanded ? 1 : 0,

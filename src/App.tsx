@@ -36,6 +36,7 @@ import {
   LaunchGroupPanel,
 } from "./components/dashboard";
 import { useLaunch } from "./store/launch";
+import { AccountReadNotice, matchesAccountFilter, type AccountFilter } from "./components/dashboard/AccountGrid";
 import { LaunchActivity } from "./components/Launch/LaunchProgress";
 import { AccountInitDialog } from "./components/accounts/AccountInitDialog";
 import { requiresTokenMigration } from "./utils/regionPaths";
@@ -89,7 +90,11 @@ function App() {
     !initialLoading && config !== null,
     profileDecisionCurrent,
   );
-  const { loadAccounts, accounts, deleteAccount, renameAccount, reorderAccounts } = useAccounts();
+  const { loadAccounts, accounts, loading: accountsLoading, readIssue, deleteAccount, renameAccount, reorderAccounts } = useAccounts();
+  const [accountFilter, setAccountFilter] = useState<AccountFilter>("all");
+  useEffect(() => {
+    if (!accounts.length) setAccountFilter("all");
+  }, [accounts.length]);
   const launching = useLaunch(state => state.launching);
   const cancelLaunch = useLaunch(state => state.cancelLaunch);
 
@@ -196,6 +201,7 @@ function App() {
   }, []);
 
   // Subscribe before loading so no cross-window configuration commit is lost.
+  // useApplicationDisclosure loads the roster after runtime activation.
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
@@ -206,7 +212,6 @@ function App() {
         return;
       }
       unlisten = stopListening;
-      await loadAccounts();
     })();
     return () => {
       cancelled = true;
@@ -429,6 +434,7 @@ function App() {
             initialConfig={view.existingConfig}
             onComplete={() => {
               const latest = useGlobalConfig.getState().config;
+              if (isFeatureProfileDecisionCurrent(latest)) void loadAccounts();
               setView(latest && !isFeatureProfileDecisionCurrent(latest)
                 ? { type: "profile" }
                 : { type: "main" });
@@ -443,11 +449,9 @@ function App() {
 
   // ── main ──
   const sortedAccounts = sortAccountsByCardOrder(accounts);
-  const launchableAccountIds = sortedAccounts.filter(
-    account => account.initialized
-      && !account.is_running && batch.issue(account) === null
-      && !requiresTokenMigration(account.auth_mode, account.region, config),
-  ).map(account => account.id);
+  const hiddenAccountIds = accountFilter === "all" ? undefined : new Set(sortedAccounts
+    .filter(account => !matchesAccountFilter(account, accountFilter, batch.issue))
+    .map(account => account.id));
 
   return (
     <>
@@ -528,7 +532,8 @@ function App() {
             batchBusy={killing || dispatchingBatch}
             batchUncertain={accounts.length > 0 && batch.uncertain}
             launching={launching}
-            launchableAccountIds={launchableAccountIds}
+            launchableAccountIds={batch.selectableIds.launch}
+            hiddenAccountIds={hiddenAccountIds}
             launchGroups={launchGroups}
             onCancelLaunch={cancelLaunch}
             onStartLaunch={ids => { void startDashboardLaunch(ids); }}
@@ -597,13 +602,15 @@ function App() {
                 onToggleFavorite={group => void launchGroups.toggleFavorite(group)}
               />
             )}
-            {initialLoading ? (
-              <AccountGridLoading />
-            ) : accounts.length === 0 ? (
-              <AccountGridEmpty onAddAccount={openCreate} onOpenRecognition={optionalFeaturesAvailable ? () => openSettings("automation") : undefined} />
+            {readIssue && <AccountReadNotice onMaintenance={() => openSettings("advanced")} />}
+            {accounts.length === 0 ? (
+              readIssue ? null : accountsLoading ? <AccountGridLoading /> :
+                <AccountGridEmpty onAddAccount={openCreate} onOpenRecognition={optionalFeaturesAvailable ? () => openSettings("automation") : undefined} />
             ) : (
               <AccountGrid
                 accounts={sortedAccounts}
+                filter={accountFilter}
+                onFilterChange={setAccountFilter}
                 issue={batch.issue}
                 isSelectionMode={false}
                 onReorder={reorderAccounts}
@@ -662,6 +669,9 @@ function App() {
             <LaunchActivity
               language={config?.app_language}
               accounts={accounts}
+              eligible={batch.selectableIds.launch}
+              retryDisabled={batch.uncertain || !!batch.selection.mode || dispatchingBatch || killing || configSaving || !!launchGroupDraft || !!readIssue}
+              onRetry={startDashboardLaunch}
               revealRevision={logRevealRevision}
             />
           )}

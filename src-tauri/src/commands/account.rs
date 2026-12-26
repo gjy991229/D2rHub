@@ -48,13 +48,13 @@ use crate::application::configuration::ConfigurationMutation;
 use crate::application::multi_instance::{
     AccountCatalog, AccountCreationRepository, AccountCreationService, AccountDeletionCleanupPort,
     AccountDeletionService, AccountDeletionTransaction, AccountInitializationKind,
-    AccountInitializationService, AccountInitializationTransaction, AccountModRepository,
-    AccountModService, AccountNameRepository, AccountNamingService, AccountOrderingService,
-    AccountPositionService, AccountProfilePatch, AccountProfilePolicy, AccountProfileService,
-    AccountQueryService, AccountRenameTransaction, AccountRepository, AccountRuntimePort,
-    AccountSettingsPreferenceRepository, AccountSettingsPreferenceService, CancellationTicket,
-    CreateAccountRequest, ResolvedAccountProfile, TimestampProvider, TokenProtector,
-    WindowPosition,
+    AccountInitializationService, AccountInitializationTransaction, AccountListing,
+    AccountModRepository, AccountModService, AccountNameRepository, AccountNamingService,
+    AccountOrderingService, AccountPositionService, AccountProfilePatch, AccountProfilePolicy,
+    AccountProfileService, AccountQueryService, AccountRenameTransaction, AccountRepository,
+    AccountRuntimePort, AccountSettingsPreferenceRepository, AccountSettingsPreferenceService,
+    CancellationTicket, CreateAccountRequest, ResolvedAccountProfile, TimestampProvider,
+    TokenProtector, WindowPosition,
 };
 use crate::application::task_runtime::{TaskRequest, TaskRuntimeError};
 use crate::battle_net_config::{try_read_mod_args, update_mod_args};
@@ -108,23 +108,33 @@ impl<'a> AccountManagerCatalog<'a> {
 }
 
 impl AccountCatalog for AccountManagerCatalog<'_> {
-    fn list_account_ids(&self) -> Result<Vec<String>, AppError> {
-        Ok(AccountManager::list_ids(&self.config.accounts_dir))
-    }
-
-    fn list(&self) -> Result<Vec<AccountMeta>, AppError> {
+    fn list(&self) -> Result<AccountListing, AppError> {
         let mut accounts = Vec::new();
-        for account_id in AccountManager::list_ids(&self.config.accounts_dir) {
-            // Historical behavior intentionally keeps one damaged account from hiding every
-            // healthy account in the dashboard.
-            let Ok(mut account) = AccountManager::load_meta(&self.config.accounts_dir, &account_id)
-            else {
-                continue;
-            };
-            self.synchronize_listing_mod_arguments(&mut account)?;
-            accounts.push(account);
+        let mut skipped = 0;
+        let directory = &self.config.accounts_dir;
+        // On a fresh installation the wizard has not committed the accounts folder yet.
+        if directory.trim().is_empty() {
+            if self.config.first_run_complete {
+                return Err(AppError::ConfigReadError("账号根目录为空".to_string()));
+            }
+            return Ok(AccountListing { accounts, skipped });
         }
-        Ok(accounts)
+        for account_id in AccountManager::inspect_ids(directory, |_| skipped += 1) {
+            // Keep healthy profiles visible even when an individual account is unreadable.
+            match AccountManager::load_meta(directory, &account_id).and_then(|mut account| {
+                self.synchronize_listing_mod_arguments(&mut account)?;
+                Ok(account)
+            }) {
+                Ok(account) => accounts.push(account),
+                Err(_) => skipped += 1,
+            }
+        }
+        if accounts.is_empty() && skipped > 0 {
+            return Err(AppError::ConfigReadError(
+                "无法读取账号目录或账号配置，请检查目录权限及配置文件".to_string(),
+            ));
+        }
+        Ok(AccountListing { accounts, skipped })
     }
 
     fn get(&self, account_id: &str) -> Result<AccountMeta, AppError> {
@@ -143,15 +153,12 @@ impl AccountRepository for AccountManagerCatalog<'_> {
 }
 
 impl AccountSettingsPreferenceRepository for AccountManagerCatalog<'_> {
-    fn ensure_complete_snapshot(&self, account_id: &str) -> Result<(), AppError> {
+    fn has_complete_snapshot(&self, account_id: &str) -> Result<bool, AppError> {
         let account_dir =
             AccountManager::account_dir_checked(&self.config.accounts_dir, account_id)?;
         let path = account_dir.join("Settings.json");
-        if !path.is_file() {
-            return Err(AppError::FileError(format!(
-                "账号 Settings.json 不存在: {}",
-                path.display()
-            )));
+        if !path_exists(&path)? {
+            return Ok(false);
         }
         let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
         if settings.as_object().is_none_or(|object| object.is_empty()) {
@@ -160,7 +167,7 @@ impl AccountSettingsPreferenceRepository for AccountManagerCatalog<'_> {
                 path.display()
             )));
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -776,7 +783,7 @@ impl AccountDeletionCleanupPort for AccountDeletionCleanupAdapter<'_> {
 
 /// 获取所有账号列表
 #[tauri::command]
-pub fn list_accounts(state: tauri::State<'_, SharedState>) -> Result<Vec<AccountMeta>, AppError> {
+pub fn list_accounts(state: tauri::State<'_, SharedState>) -> Result<AccountListing, AppError> {
     let cfg = state
         .configuration()
         .snapshot()
@@ -784,9 +791,7 @@ pub fn list_accounts(state: tauri::State<'_, SharedState>) -> Result<Vec<Account
 
     let account_catalog = AccountManagerCatalog::new(&cfg);
     let account_runtime = AccountManagerRuntime::new(state.inner());
-    let accounts = AccountQueryService::new(&account_catalog, &account_runtime).list(&cfg)?;
-
-    Ok(accounts)
+    AccountQueryService::new(&account_catalog, &account_runtime).list(&cfg)
 }
 
 /// 重新排序账号（更新 order 字段）。校验、冲突控制与回滚由核心应用用例负责。
@@ -1260,7 +1265,9 @@ pub fn set_settings_customized(
         .ok_or_else(|| AppError::ConfigReadError("尚未完成首次配置".to_string()))?;
     let repository = AccountManagerCatalog::new(&cfg);
     AccountSettingsPreferenceService::new(&repository, state.multi_instance().account_leases())
-        .set_customized(&account_id, customized)
+        .set_or_initialize(&account_id, customized, |account| {
+            crate::commands::settings::initialize_account_snapshot(state.inner(), &cfg, account)
+        })
 }
 
 /// 设置账号的窗口位置（持久化到 account.json）

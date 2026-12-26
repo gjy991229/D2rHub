@@ -1281,7 +1281,9 @@ pub(crate) async fn launch_saved_scheme(
                 preflight,
             )
             .await;
-            if matches!(super::account::list_accounts(state.clone()), Ok(accounts) if !accounts.iter().any(|a| a.is_running))
+            // A partial read cannot prove that every launched account has exited.
+            if matches!(super::account::list_accounts(state.clone()), Ok(listing)
+                if listing.skipped == 0 && !listing.accounts.iter().any(|a| a.is_running))
             {
                 if let Err(error) = super::global_config::mutate_loaded_global_config(
                     state.inner(),

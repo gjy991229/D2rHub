@@ -4,9 +4,24 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
 import { ModBatchPanel } from "./ModBatchPanel";
 import { useBatchProcessing } from "../../mods/workflow/useBatchProcessing";
+import { batchPlan } from "../../mods/workflow/batchModel";
+import { initialModFeatures } from "../../mods/workflow/model";
 import { modState, testCatalog, workflowFixture } from "../../mods/workflow/testFixtures";
 
 afterEach(cleanup);
+
+it("previews navigation-only rows and shows the previous mode on rebuild", () => {
+  function BatchFixture() {
+    const batch = useBatchProcessing([], testCatalog(), useRef(false), false);
+    const mods = [{ ...modState.installed_mods[0], feature_groups: ["d2rnav_map"] }];
+    const features = { ...initialModFeatures("library"), navMode: "Head" as const };
+    const rows = batchPlan(mods, [mods[0].name], "augment", features, {}, false);
+    return <ModBatchPanel workflow={workflowFixture({ batch: { ...batch, rows } })} />;
+  }
+  render(<BatchFixture />);
+  expect(screen.getByText("导航 · 小地图 → 头顶")).toBeTruthy();
+  expect(screen.getByText("将从原始源 Mod 重做")).toBeTruthy();
+});
 
 it("offers a backup for making copies but excludes it from same-name processing", async () => {
   function BatchFixture() {

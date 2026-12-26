@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { CapabilityStatusSnapshot, GlobalConfig } from "../../store/types";
 import { aggregateCapabilityStatuses } from "../capabilities";
 import { isMinimalMode } from "../profile/featureProfile";
+import { useSelectionMotion } from "../../hooks/useSelectionMotion";
 import {
   SETTINGS_FEATURES,
   SETTINGS_COPY,
@@ -42,6 +43,7 @@ export function SettingsNavigation({
   onSelect,
 }: SettingsNavigationProps) {
   const buttonRefs = useRef(new Map<SettingsTabId, HTMLButtonElement>());
+  const selectionRef = useSelectionMotion<HTMLDivElement>(activeTab);
   const selectionPending = useRef(false);
   const [selecting, setSelecting] = useState(false);
   const [compact, setCompact] = useState(() => window.matchMedia?.(COMPACT_WIDTH)?.matches ?? false);
@@ -139,7 +141,7 @@ export function SettingsNavigation({
 
   return (
     <nav className="settings-navigation settings-navigation-unified" aria-label={en ? "Settings categories" : "设置分类"}>
-      <div role="tablist" aria-orientation="vertical" aria-busy={selecting}>
+      <div ref={selectionRef} role="tablist" aria-orientation="vertical" aria-busy={selecting}>
         {groups.map((group) => (
             <section className="settings-navigation-group" key={group.id} role="presentation" data-group={group.id}>
               <div className="settings-navigation-heading">{group.label}</div>

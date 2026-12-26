@@ -9,6 +9,7 @@ export interface BatchRow {
   sourceModName: string | null;
   mode: BatchMode;
   features: AudioModFeatureSelection;
+  priorNav?: AudioModFeatureSelection["navMode"];
   state: "blocked" | "pending" | "running" | "success" | "failed" | "skipped";
   message: string;
 }
@@ -72,7 +73,7 @@ export function batchPlan(mods: InstalledAudioMod[], selected: string[], mode: B
       message = en ? "Original source Mod missing or packed" : "原始源 Mod 缺失或尚未解压";
     }
     return { source, name, sourceModName: mode === "create" || mode === "replace-source" ? source : mod?.source_mod_name ?? null,
-      mode: effectiveMode, features: selection, state: message ? "blocked" : "pending",
+      mode: effectiveMode, features: selection, priorNav, state: message ? "blocked" : "pending",
       message: message || (effectiveMode !== mode ? (en ? "Rebuild from original source" : "将从原始源 Mod 重做") : "") };
   });
 }

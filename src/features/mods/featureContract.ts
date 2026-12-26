@@ -18,6 +18,13 @@ export interface AudioModPrepareResult {
 
 export const navigationModes = ["Full", "Map", "Head", "Feet"] as const;
 export type NavMode = typeof navigationModes[number] | "Off";
+const navigationLabels: Record<NavMode, readonly [string, string]> = {
+  Full: ["全屏", "Full screen"], Map: ["小地图", "Minimap"],
+  Head: ["头顶", "Above character"], Feet: ["脚下", "At feet"], Off: ["关闭", "Off"],
+};
+export function navigationModeLabel(mode: NavMode, en: boolean) {
+  return navigationLabels[mode][en ? 1 : 0];
+}
 export function installedNavigation(groups: readonly string[]) {
   return navigationModes.find(mode => groups.includes("d2rnav_" + mode.toLowerCase()));
 }

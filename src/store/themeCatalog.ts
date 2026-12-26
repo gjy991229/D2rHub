@@ -1,5 +1,5 @@
 export const THEME_OPTIONS = [
-  { id: "onyx", label: "深色", desc: "纯黑分层，高对比", dark: true },
+  { id: "onyx", label: "深色", desc: "墨黑分层，高对比", dark: true },
   { id: "light", label: "浅色", desc: "清晰明亮，低干扰", dark: false },
   { id: "midnight", label: "午夜蓝", desc: "蓝灰底色，雾蓝点缀", dark: true },
   { id: "forest", label: "森林绿", desc: "灰绿层次，柔和鼠尾草", dark: true },

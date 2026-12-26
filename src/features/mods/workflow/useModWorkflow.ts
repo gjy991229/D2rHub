@@ -3,9 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invokeCommand, listenEvent } from "../../../platform/tauri";
 import { showToast } from "../../../components/ui/Toast";
 import type { AccountMeta, AudioModSetupState } from "../../../store/types";
-import { normalizeAccountRegion } from "../../../utils/regionPaths";
 import type { ModCapsuleController } from "../../modCapsules/useModCapsulePool";
-import { selectedCapsuleForAccount } from "../../modCapsules/model";
+import { accountModEdition, selectedCapsuleForAccount } from "../../modCapsules/model";
 import { audioModFeatureInvokeOptions, type AudioModPrepareProgress, type AudioModPrepareResult } from "../featureContract";
 import { describeModDraft, initialModFeatures } from "./model";
 import { useBatchProcessing } from "./useBatchProcessing";
@@ -91,14 +90,7 @@ export function useModWorkflow(options: Options) {
     latest.current.onNavigate("library");
   }, [discardDraft, progress, error, notice]);
 
-  const editionForAccount = (account: AccountMeta | undefined): ModEdition | undefined => {
-    if (account?.auth_mode === "steam") return "Steam";
-    const region = normalizeAccountRegion(account?.region);
-    if (region) return region === "CN" ? "CN" : "Global";
-    const edition = latest.current.catalog.pool?.accounts.find(entry => entry.account_id === account?.id)?.edition;
-    if (edition === "CN" || edition === "Global" || edition === "Steam") return edition;
-    return undefined;
-  };
+  const editionForAccount = (account: AccountMeta | undefined) => accountModEdition(account, latest.current.catalog.pool);
 
   const requestProcessing = useCallback((request: ModProcessingRequest) => {
     if (operation.current) return;
@@ -108,7 +100,10 @@ export function useModWorkflow(options: Options) {
     const candidates = initialized.filter(account => !!editionForAccount(account)
       && (!requestedEdition || editionForAccount(account) === requestedEdition));
     const account = request.installationOnly ? undefined : request.accountId ? candidates.find(account => account.id === request.accountId) : candidates[0];
-    const installationOnly = request.installationOnly || (!account && request.origin === "library");
+    // An existing library entry identifies a folder. Its users are not an instruction
+    // to change an unrelated account's launch arguments.
+    const installationOnly = request.installationOnly || (request.origin === "library"
+      && (!account || (request.source?.processed && !request.accountId)));
     const edition = requestedEdition ?? editionForAccount(account) ?? "CN";
     const existing = request.origin !== "library" && account ? selectedCapsuleForAccount(catalog.pool, account.id) : null;
     const source = request.source ?? (existing ? { name: existing.name, processed: existing.processed || existing.update_required } : undefined);
@@ -137,6 +132,14 @@ export function useModWorkflow(options: Options) {
     const previous = draftRef.current;
     const account = latest.current.accounts.find(account => account.id === accountId && account.initialized);
     const edition = editionForAccount(account);
+    if (previous.origin === "library") {
+      if (accountId && edition !== previous.edition) return;
+      // Keep edits with the Mod, including when returning to file-only processing.
+      writeDraft({ ...previous, accountId, installationOnly: !accountId });
+      setAutoStart(false);
+      setProgress(null);
+      return;
+    }
     if (!account || !edition) return;
     const saved = accountDrafts.current.get(`${previous.origin}:${accountId}`);
     writeDraft(saved ?? { ...previous, accountId, edition,
@@ -146,7 +149,12 @@ export function useModWorkflow(options: Options) {
   }, [writeDraft]);
 
   const changeRecipe = useCallback((recipe: ModRecipe) => {
-    if (!operation.current && draftRef.current) { writeDraft({ ...draftRef.current, recipe }); setAutoStart(false); }
+    const previous = draftRef.current;
+    if (operation.current || !previous) return;
+    const newLibraryTarget = previous.origin === "library" && recipe.kind === "augment"
+      && (previous.recipe.kind !== "augment" || previous.recipe.modName !== recipe.modName);
+    writeDraft({ ...previous, recipe, ...(newLibraryTarget ? { accountId: "", installationOnly: true } : {}) });
+    setAutoStart(false);
   }, [writeDraft]);
   const changeFeatures = useCallback((patch: Partial<ModProcessingDraft["features"]>) => {
     if (!operation.current && draftRef.current) { writeDraft({ ...draftRef.current, features: { ...draftRef.current.features, ...patch } }); setAutoStart(false); }
@@ -217,22 +225,19 @@ export function useModWorkflow(options: Options) {
         receiptRef.current = completed;
         setReceipt(completed);
       }
-      if (!completed.applied && current.installationOnly) {
-        if (!targetStillValid()) throw new Error(targetUnavailable);
-        const state = await invokeCommand<AudioModSetupState>("get_audio_mod_setup_state", { accountId: "", edition: current.edition, modName: completed.modName });
-        completed = { ...completed, applied: state };
-        receiptRef.current = completed; setReceipt(completed);
-      }
       if (!completed.applied) {
         if (!targetStillValid()) throw new Error(targetUnavailable);
-        const applied = await invokeCommand<AudioModSetupState>("apply_audio_mod_to_account", { accountId: current.accountId, modName: completed.modName });
+        const applied = current.installationOnly
+          ? await invokeCommand<AudioModSetupState>("get_audio_mod_setup_state", { accountId: "", edition: current.edition, modName: completed.modName })
+          : await invokeCommand<AudioModSetupState>("apply_audio_mod_to_account", { accountId: current.accountId, modName: completed.modName });
         completed = { ...completed, applied };
         receiptRef.current = completed;
         setReceipt(completed);
       }
-      inspection.accept(completed.applied!);
+      if (!completed.applied) throw new Error(en ? "Could not verify the processed Mod." : "无法确认加工后的 Mod 状态。");
+      inspection.accept(completed.applied);
       if (!targetStillValid()) throw new Error(targetUnavailable);
-      await latest.current.onApplied({ origin: current.origin, accountId: current.accountId, state: completed.applied!,
+      await latest.current.onApplied({ origin: current.origin, accountId: current.accountId, state: completed.applied,
         ...(current.installationOnly ? { installationEdition: current.edition } : {}) });
       notifyModCatalogChanged();
       await latest.current.catalog.refresh();
@@ -240,7 +245,7 @@ export function useModWorkflow(options: Options) {
       draftRef.current = null; setDraft(null); accountDrafts.current.clear();
       setView("library");
       if (latest.current.active) latest.current.onNavigate(current.origin);
-      showToast(completed.applied!.restart_required ? "warning" : "success", en
+      showToast(completed.applied.restart_required ? "warning" : "success", en
         ? "Mod features are ready. Restart the game to use the updated Mod."
         : "Mod 功能已准备完成，重启游戏后生效。");
     } catch (cause) {

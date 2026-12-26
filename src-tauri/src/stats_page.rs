@@ -32,6 +32,7 @@ pub(crate) fn render_stats_template(
     api_port: u16,
     api_token: &str,
     theme: &str,
+    reduced_motion: bool,
 ) -> String {
     template
         .replace("{{STATS_DATA}}", stats_json)
@@ -39,6 +40,10 @@ pub(crate) fn render_stats_template(
         .replace("{{STATS_API_PORT}}", &api_port.to_string())
         .replace("{{STATS_API_TOKEN}}", api_token)
         .replace("{{STATS_THEME}}", normalize_stats_theme(theme))
+        .replace(
+            "{{STATS_MOTION}}",
+            if reduced_motion { "reduced" } else { "full" },
+        )
 }
 
 #[cfg(test)]
@@ -55,6 +60,7 @@ mod tests {
             43123,
             "test-token",
             "sand",
+            true,
         );
 
         assert!(rendered.contains("<html lang=\"zh-CN\" data-theme=\"sand\">"));
@@ -63,6 +69,7 @@ mod tests {
         assert!(!rendered.contains("{{STATS_API_PORT}}"));
         assert!(!rendered.contains("{{STATS_API_TOKEN}}"));
         assert!(!rendered.contains("{{STATS_THEME}}"));
+        assert!(rendered.contains("data-motion=\"reduced\""));
         assert!(!rendered.contains("{{STATS_PREFERENCES}}"));
         assert!(rendered.contains("preset-countess"));
         assert!(!rendered.contains("d2rhub-stats-theme"));

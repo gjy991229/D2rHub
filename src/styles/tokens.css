@@ -9,10 +9,10 @@
   --radius-lg: 16px;
   --radius-xl: 20px;
   --radius-full: 9999px;
-  --radius-card: 16px;
-  --radius-input: 12px;
-  --radius-modal: 20px;
-  --radius-badge: 8px;
+  --radius-card: 12px;
+  --radius-input: 7px;
+  --radius-modal: 18px;
+  --radius-badge: 5px;
 
   /* Shadows */
   --shadow-xs: 0 1px 2px rgba(0,0,0,0.10);
@@ -42,6 +42,10 @@
   --text-md:  calc(12px  * var(--font-scale));
   --text-lg:  calc(14px  * var(--font-scale));
   --text-xl:  calc(16px  * var(--font-scale));
+  --text-caption: max(11px, calc(12px * var(--font-scale) / 1.45));
+  --text-control: calc(13px * var(--font-scale) / 1.45);
+  --text-field: calc(15px * var(--font-scale) / 1.45);
+  --text-account: calc(18px * var(--font-scale) / 1.45);
 }
 
 /* Font scale presets — applied via data-font-scale on <html> */
@@ -49,7 +53,7 @@
 [data-font-scale="default"] { --font-scale: 1.45; }
 [data-font-scale="large"]   { --font-scale: 1.6; }
 
-/* ── Onyx (default, restrained dark) ── */
+/* Shared dark palette, refined per theme below. */
 [data-theme="onyx"],
 [data-theme="midnight"],
 [data-theme="forest"] {
@@ -87,7 +91,6 @@
   --info: #9fB5cf;
   --tz-accent: #b7a6c8;
 
-  /* On black, separation comes from solid surfaces and borders, not haze or glow. */
   --shadow-xs: none;
   --shadow-sm: 0 2px 6px rgba(0,0,0,0.72);
   --shadow-card: 0 2px 8px rgba(0,0,0,0.72);
@@ -109,7 +112,7 @@
   --toast-info-glow: transparent;
 }
 
-/* ── Light (Apple-inspired light mode) ── */
+/* Shared light palette. */
 [data-theme="light"],
 [data-theme="sand"],
 [data-theme="pink"] {
@@ -326,28 +329,63 @@
 
 /* Neutral workspace surfaces. Named color themes keep their own palettes. */
 [data-theme="light"] {
-  --surface-base-rgb: 244 244 239; --surface-base: #f4f4ef;
-  --surface-card-rgb: 253 252 248; --surface-card: #fdfcf8;
-  --surface-control: #eeeee8; --surface-modal: #fdfcf8;
-  --surface-hover: #eaece4; --surface-active: #e3e6dc;
-  --text-primary: #242720; --text-secondary: #555b4e; --text-muted: #64695e;
-  --border-default: #d9dcd1; --border-strong: #b4baac;
-  --cta-bg: #2b3029; --cta-text: #fff;
+  --surface-base-rgb: 241 242 236;
+  --surface-card-rgb: 255 254 250;
+  --surface-glass-rgb: 252 252 247;
+  --surface-base: rgb(var(--surface-base-rgb));
+  --surface-card: rgb(var(--surface-card-rgb));
+  --surface-glass: rgb(var(--surface-glass-rgb));
+  --surface-control: #eeefe9; --surface-modal: var(--surface-card);
+  --surface-tile: var(--surface-card); --surface-tile-soft: var(--surface-glass);
+  --surface-hover: #ecefe7; --surface-active: #e3e7dd;
+  --text-primary: #212920; --text-secondary: #495147; --text-muted: #62695f;
+  --border-default: #d7dbd1; --border-strong: #abb3a5;
+  --border-focus: #465843;
+  --input-bg: #fffefa; --input-text: var(--text-primary);
+  --accent: #263026; --accent-rgb: 38 48 38;
+  --cta-bg: var(--accent); --cta-text: #fffefa;
+  --tz-accent: var(--success);
 }
 [data-theme="onyx"] {
-  --surface-base-rgb: 22 25 22; --surface-base: #161916;
-  --surface-card-rgb: 31 35 31; --surface-card: #1f231f;
-  --surface-control: #292e28; --surface-modal: #1f231f;
-  --surface-hover: #2a3029; --surface-active: #343c32;
-  --border-default: #3b4239; --border-strong: #60695c;
+  --surface-base-rgb: 25 29 26;
+  --surface-card-rgb: 37 42 38;
+  --surface-glass-rgb: 30 35 31;
+  --surface-base: rgb(var(--surface-base-rgb));
+  --surface-card: rgb(var(--surface-card-rgb));
+  --surface-glass: rgb(var(--surface-glass-rgb));
+  --surface-tile: var(--surface-card); --surface-tile-soft: var(--surface-glass);
+  --surface-control: #303631; --surface-modal: var(--surface-card);
+  --surface-hover: #323933; --surface-active: #3a443b;
+  --text-primary: #f0f3ee; --text-secondary: #ced3cc; --text-muted: #b8bfb7;
+  --border-default: #404740; --border-strong: #6d786a;
+  --input-bg: #1c211d; --input-text: var(--text-primary);
+  --accent: #eef1eb; --accent-rgb: 238 241 235;
+  --cta-bg: var(--accent); --cta-text: #182019;
+  --tz-accent: var(--success);
 }
 
 :root {
-  --motion-press: 95ms;
+  --motion-press: 90ms;
   --motion-change: 170ms;
-  --motion-enter: 230ms;
+  --motion-enter: 210ms;
+  --motion-exit: 135ms;
   --ease-settle: cubic-bezier(.2,.76,.24,1);
+  --ease-leave: cubic-bezier(.4,0,.8,.4);
   --dialog-scrim: rgb(16 23 29 / .20);
+}
+[data-theme] {
+  --card-edge: color-mix(in srgb, var(--border-default) 82%, var(--surface-card));
+  --card-rule: color-mix(in srgb, var(--border-default) 44%, var(--surface-card));
+  --chip-surface: color-mix(in srgb, var(--text-primary) 5%, var(--surface-card));
+  --action-surface: color-mix(in srgb, var(--text-primary) 9%, var(--surface-card));
+  --segment-track: color-mix(in srgb, var(--text-primary) 6%, var(--surface-base));
+  --segment-selected: var(--surface-card);
+  color-scheme: light;
+}
+:is([data-theme="onyx"], [data-theme="midnight"], [data-theme="forest"]) {
+  --segment-track: color-mix(in srgb, var(--text-primary) 8%, var(--surface-base));
+  --segment-selected: color-mix(in srgb, var(--text-primary) 15%, var(--surface-card));
+  color-scheme: dark;
 }
 [data-theme] { --preview-window-front: color-mix(in srgb, var(--accent) 25%, var(--surface-card)); }
 [data-theme="onyx"], [data-theme="midnight"], [data-theme="forest"] { --dialog-scrim: rgb(2 5 8 / .42); }

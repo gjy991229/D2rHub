@@ -8,7 +8,8 @@ import { ModPageHeader } from "./ModPageHeader";
 import { RoomToolProcessingOptions } from "./RoomToolProcessingOptions";
 import { ModFeatureChoice } from "./ModFeatureChoice";
 import type { ModWorkflowController } from "../../mods/workflow/useModWorkflow";
-import type { AudioModFeatureSelection } from "../../mods/featureContract";
+import { navigationModeLabel, type AudioModFeatureSelection } from "../../mods/featureContract";
+import type { BatchRow } from "../../mods/workflow/batchModel";
 
 export function ModBatchPanel({ workflow }: { workflow: ModWorkflowController }) {
   const [navigation, setNavigation] = useState(false);
@@ -31,6 +32,15 @@ export function ModBatchPanel({ workflow }: { workflow: ModWorkflowController })
     ["includeAudioTelemetry", en ? "Audio recognition" : "声纹识别", en ? "Drop audio and an OCR scene catalog" : "掉落声纹与 OCR 地区目录"],
     ["includeAutoExitOnDeath", en ? "Exit on death" : "死亡自动退出", en ? "Leave after death; the corpse cannot be recovered in that game" : "死亡后离开房间，本局无法捡回尸体"],
   ];
+  const describeModules = ({ features, priorNav }: BatchRow) => {
+    const modules = featureLabels.filter(([key]) => features[key]).map(([, label]) => label);
+    const mode = features.navMode;
+    if (mode && (mode !== "Off" || priorNav)) {
+      const previous = priorNav && priorNav !== mode ? `${navigationModeLabel(priorNav, en)} → ` : "";
+      modules.push(`${en ? "Navigation" : "导航"} · ${previous}${navigationModeLabel(mode, en)}`);
+    }
+    return modules.join(en ? ", " : "、");
+  };
   const pending = batch.rows?.filter(row => row.state === "pending").length ?? 0;
   const completed = batch.rows?.filter(row => row.state === "success").length ?? 0;
   const description = batch.mode === "create" ? (en ? "Create a separate Mod for each source. Set output names below." : "为每个源 Mod 生成独立副本，在下方分别设置输出名称。")
@@ -103,7 +113,7 @@ export function ModBatchPanel({ workflow }: { workflow: ModWorkflowController })
         <span className="mod-batch-summary" role="status"><CheckCircle2 size={15} aria-hidden="true" />{en ? `${completed} of ${batch.rows.length} complete` : `${batch.rows.length} 项，已成功 ${completed} 项`}</span>
       </div>
       <div className="mod-batch-table-wrap"><table className="mod-batch-table"><thead><tr><th>{en ? "Source / original" : "来源／原始 Mod"}</th><th>{en ? "Target" : "目标"}</th><th>{en ? "Operation" : "操作"}</th><th>{en ? "Result" : "结果"}</th></tr></thead>
-        <tbody>{batch.rows.map(row => <tr key={row.source} data-state={row.state}><td>{row.sourceModName ?? (en ? "Original game" : "原版游戏")}</td><td><strong>{row.name}</strong></td><td>{labels[row.mode]}<p className="micro-meta">{featureLabels.filter(([key]) => row.features[key]).map(([, label]) => label).join(en ? ", " : "、")}</p>{row.features.includeRoomTools && <p className="micro-meta">{row.features.roomToolsDefaultHell
+        <tbody>{batch.rows.map(row => <tr key={row.source} data-state={row.state}><td>{row.sourceModName ?? (en ? "Original game" : "原版游戏")}</td><td><strong>{row.name}</strong></td><td>{labels[row.mode]}<p className="micro-meta">{describeModules(row)}</p>{row.features.includeRoomTools && <p className="micro-meta">{row.features.roomToolsDefaultHell
             ? (en ? "Create game: default to Hell" : "创建房间：默认地狱")
             : (en ? "Create game: choose difficulty manually" : "创建房间：手动选择难度")}</p>}</td><td><span className="mod-batch-state" data-state={row.state}>{states[row.state]}</span>{row.message && <p>{row.message}</p>}
           {row.state === "running" && batch.progress && <><p>{batch.progress.message}</p><ProgressBar value={batch.progress.percent} label={row.name} /></>}</td></tr>)}</tbody></table></div>

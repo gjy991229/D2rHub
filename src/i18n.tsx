@@ -376,7 +376,7 @@ const textMap: Record<string, string> = {
   "墨绿层次，柔和青绿": "Dark green with soft mint accents",
   "暖砂": "Warm Sand",
   "暖白纸感，琥珀点缀": "Warm paper with amber accents",
-  "纯黑分层，高对比": "True-black layers, high contrast",
+  "墨黑分层，高对比": "Inky layers, high contrast",
   "清晰明亮，低干扰": "Bright, clear, and understated",
   "主程序窗口主题": "Main Window Theme",
   "深色主题 (Onyx)": "Dark Theme (Onyx)",

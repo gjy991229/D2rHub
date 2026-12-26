@@ -191,7 +191,7 @@ export function MaintenancePanel({
               导出账号元数据、独立画质配置与认证快照，不包含浏览器缓存。Steam 密码与解密后的 Token 会以明文写入 JSON，导入时 Token 用目标设备的 Windows DPAPI 加密，Steam 密码写入 Windows 凭据管理器。
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex min-w-0 flex-wrap gap-2">
             <Button
               size="sm"
               disabled={accounts.length === 0 || transferBusy !== null}

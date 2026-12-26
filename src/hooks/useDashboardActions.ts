@@ -53,7 +53,7 @@ export function useDashboardActions({ active, mini, suspended, schemeBusy }: Opt
       }
     },
   );
-  const startDashboardLaunch = async (requestedIds: string[]) => {
+  const startDashboardLaunch = async (requestedIds: string[], dispatch = startLaunch) => {
     if (batchLock.current || launching || configSaving || showKillConfirm) return;
     batchLock.current = true;
     setDispatchingBatch(true);
@@ -64,7 +64,7 @@ export function useDashboardActions({ active, mini, suspended, schemeBusy }: Opt
         .filter(account => requested.has(account.id) && !running.has(account.id)).map(account => account.id);
       if (!ids.length) { batch.clear(); showToast("info", "所选账号已经运行或已移除"); return; }
       batch.clear();
-      await startLaunch(ids);
+      await dispatch(ids);
     } catch (error) { showToast("error", `未启动：${error}`); }
     finally {
       setDispatchingBatch(false);

@@ -10,6 +10,8 @@ export interface LaunchLog extends LaunchProgress {
   timestamp: string;
 }
 
+export type RetryLaunch = (eligibleIds: string[]) => Promise<void>;
+
 function applyProgress(state: LaunchState, event: LaunchProgress) {
   const previous = state.progress[event.account_id];
   const next = nextProgress(previous, event);
@@ -20,6 +22,7 @@ interface LaunchState {
   launching: boolean;
   progress: Record<string, LaunchProgress>;
   results: LaunchResult[];
+  retryFailed: RetryLaunch | null;
   error: string | null;
   logs: LaunchLog[];
   drawerOpen: boolean;
@@ -46,11 +49,12 @@ export const useLaunch = create<LaunchState>((set, get) => {
     request: () => Promise<LaunchResult[]>,
     failureMessage: string,
     notify: "warnings" | "all" | "none" = "warnings",
+    retry?: RetryLaunch,
   ) {
     if (get().launching) return;
     const attempt = { cancelled: false };
     preparing = attempt;
-    set({ launching: true, progress: {}, results: [], error: null });
+    set({ launching: true, progress: {}, results: [], error: null, retryFailed: null });
     try {
       if (flushIds) await flushAccountQuickSettings(flushIds);
       if (preparing !== attempt) return;
@@ -61,7 +65,15 @@ export const useLaunch = create<LaunchState>((set, get) => {
         return;
       }
       const results = await request();
-      set({ results, launching: false });
+      // A retry belongs only to this receipt. Keep the original launch mode and overrides,
+      // intersecting the failures with a fresh list of stopped, available accounts.
+      const failed = results.filter(result => !result.success).map(result => result.account_id);
+      const retryFailed: RetryLaunch | null = retry && failed.length ? async eligible => {
+        if (get().results !== results || get().launching) return;
+        const ids = failed.filter(id => eligible.includes(id));
+        if (ids.length) await retry(ids);
+      } : null;
+      set({ results, retryFailed, launching: false });
       for (const result of results) {
         if (result.error && (notify === "all" || (notify === "warnings" && result.success))) {
           showToast(result.success ? "warning" : "error", result.error);
@@ -80,6 +92,7 @@ export const useLaunch = create<LaunchState>((set, get) => {
     launching: false,
     progress: {},
     results: [],
+    retryFailed: null,
     error: null,
     logs: [],
     drawerOpen: false,
@@ -87,19 +100,23 @@ export const useLaunch = create<LaunchState>((set, get) => {
     startLaunch: accountIds => run(
       accountIds,
       () => invokeCommand<LaunchResult[]>("launch_accounts", { accountIds }),
-      "启动失败",
+      "启动失败", "warnings", ids => get().startLaunch(ids),
     ),
 
     startSavedScheme: (id, revision, accountIds, modChoices) => run(
       accountIds ?? useGlobalConfig.getState().config?.launch_groups.find(group => group.id === id)?.account_ids ?? [],
       () => invokeCommand<LaunchResult[]>("launch_saved_scheme", { id, revision, accountIds, ...(modChoices ? { modChoices } : {}) }),
       "启动方案失败", "all",
+      ids => get().startSavedScheme(id, revision, ids, modChoices && Object.fromEntries(
+        Object.entries(modChoices).filter(([key]) => ids.includes(key)),
+      )),
     ),
 
     startSchemeLaunch: entries => run(
       entries.map(entry => entry.account_id),
       () => invokeCommand<LaunchResult[]>("launch_accounts", { entries }),
-      "启动方案失败",
+      "启动方案失败", "warnings",
+      ids => get().startSchemeLaunch(entries.filter(entry => ids.includes(entry.account_id))),
     ),
 
     startBattleNetOnly: accountIds => run(
@@ -131,7 +148,7 @@ export const useLaunch = create<LaunchState>((set, get) => {
 
     reset: () => {
       preparing = null;
-      set({ launching: false, progress: {}, results: [], error: null });
+      set({ launching: false, progress: {}, results: [], error: null, retryFailed: null });
     },
 
     addLog: (entry: LaunchLog) => {

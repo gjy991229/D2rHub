@@ -1,4 +1,25 @@
 .launch-activity { flex-shrink: 0; margin: 0 30px 20px; border-radius: 10px; }
+.launch-receipt {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  margin: 0 30px 8px;
+  padding: 6px 8px 6px 14px;
+  background: var(--surface-card);
+  border: 1px solid var(--card-edge);
+  border-radius: var(--radius-card);
+  font-size: var(--text-control);
+  animation: workspace-arrive var(--motion-change) var(--ease-settle);
+}
+.launch-receipt [role=status] { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; gap: 3px 12px; }
+.launch-receipt strong { color: var(--error); }
+.launch-receipt [role=status] span { color: var(--text-secondary); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.launch-receipt .icon-btn { width: 28px; height: 28px; }
+@media (max-width: 860px) { .launch-receipt { margin-inline: 20px; } }
+.launch-activity-content {
+  transition: grid-template-rows var(--motion-enter) var(--ease-settle), opacity var(--motion-change) ease-out;
+}
 .launch-activity-error { display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; color: var(--error); font-weight: 400; }
 .launch-activity-list { max-height: min(220px, 30vh); overflow: auto; overscroll-behavior: contain; padding: 0 14px 10px; }
 .launch-activity-entry { display: grid; grid-template-columns: 60px 5em minmax(64px, 112px) minmax(0, 1fr); align-items: baseline; gap: 8px; padding-block: 5px; font-size: var(--text-2xs); line-height: 1.6; }

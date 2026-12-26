@@ -2,7 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModProcessingPanel } from "./ModProcessingPanel";
-import { modState, workflowFixture } from "../../mods/workflow/testFixtures";
+import { modState, testAccount, workflowFixture } from "../../mods/workflow/testFixtures";
 import { initialModFeatures } from "../../mods/workflow/model";
 import type { TaskSnapshot } from "../../tasks/types";
 
@@ -10,6 +10,28 @@ vi.mock("../../../platform/tauri", () => ({ invokeCommand: vi.fn(async () => ({ 
 afterEach(cleanup);
 
 describe("ModProcessingPanel", () => {
+  it("defaults to file-only library work and names the old and new Mods on explicit assignment", async () => {
+    const recipe = { kind: "augment" as const, modName: "MyExistingMod", rebuild: true };
+    const draft = { origin: "library" as const, recipe, features: initialModFeatures("library") };
+    const accounts = [testAccount, { ...testAccount, region: "EU", id: "global", display_name: "Other" }];
+    const unassigned = workflowFixture({ accounts, draft: { ...draft, accountId: "", installationOnly: true },
+      state: { ...modState, account_id: "" } });
+    const view = render(<ModProcessingPanel workflow={unassigned} />);
+    const target = screen.getByRole("combobox", { name: "应用范围" });
+    expect((target as HTMLSelectElement).value).toBe("");
+    expect(screen.getByText("仅 Mod 文件")).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Other/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "校验并更新" })).toBeTruthy();
+    await userEvent.selectOptions(target, "one");
+    expect(unassigned.actions.chooseTarget).toHaveBeenCalledWith("one");
+    const assigned = workflowFixture({ accounts, draft, state: { ...modState, current_mod_name: "Old" } });
+    view.rerender(<ModProcessingPanel workflow={assigned} />);
+    expect(screen.getByText("Old → MyExistingMod")).toBeTruthy();
+    const apply = screen.getByRole("button", { name: "更新并应用" });
+    expect(document.getElementById(apply.getAttribute("aria-describedby")!)?.textContent).toContain("Leader");
+    await userEvent.selectOptions(target, "");
+    expect(assigned.actions.chooseTarget).toHaveBeenCalledWith("");
+  });
 
 
   it("selects a D2RNav preset and rebuilds mode changes from the original", async () => {
@@ -105,7 +127,7 @@ describe("ModProcessingPanel", () => {
     const original = { ...modState.installed_mods[0], name: "Original", feature_groups: [], update_required: false };
     const target = { ...modState.installed_mods[0], source_mod_name: "Original", update_required: true };
     const draft = { origin: "library" as const, recipe: { kind: "augment" as const, modName: target.name } };
-    const missing = workflowFixture({ draft, state: { ...modState, installed_mods: [target] } });
+    const missing = workflowFixture({ draft, state: { ...modState, current_mod_name: target.name, installed_mods: [target] } });
     const { rerender } = render(<ModProcessingPanel workflow={missing} />);
     expect(missing.blockedReason).toContain("原始源 Mod 不可用");
     expect(screen.getByRole("button", { name: "校验并更新" }).hasAttribute("disabled")).toBe(true);
@@ -200,7 +222,7 @@ describe("ModProcessingPanel", () => {
   });
 
   it("preserves installed modules during augmentation without rendering activation switches", () => {
-    const state = { ...modState, installed_mods: [{ ...modState.installed_mods[0], name: "Ready",
+    const state = { ...modState, current_mod_name: "Ready", installed_mods: [{ ...modState.installed_mods[0], name: "Ready",
       feature_groups: ["audio_telemetry", "auto_exit_on_death"], auto_exit_on_death_enabled: true }] };
     render(<ModProcessingPanel workflow={workflowFixture({ state, draft: { origin: "library", recipe: { kind: "augment", modName: "Ready" },
       features: { ...initialModFeatures("library"), includeRoomTools: true } } })} />);

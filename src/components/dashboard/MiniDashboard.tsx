@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertCircle, ChevronDown, Focus, ListChecks, LoaderCircle, Maximize2, Minus, MoreHorizontal, Pin, Play, Settings, Users, RotateCcw, Square, Check } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invokeCommand } from "../../platform/tauri";
@@ -8,7 +8,7 @@ import { useLaunch } from "../../store/launch";
 import type { AccountMeta, ModCapsulePool } from "../../store/types";
 import { sortAccountsByCardOrder } from "../../utils/accountOrder";
 import { accountRegionLabel, requiresTokenMigration } from "../../utils/regionPaths";
-import { compatibleCapsulesForAccount } from "../../features/modCapsules/model";
+import { capsulePickerLabels, compatibleCapsulesForAccount } from "../../features/modCapsules/model";
 import { launchModLabel, inspectLaunchGroup, launchGroupAccountIds, launchGroupIssueDetails } from "../../utils/launchGroups";
 import { optionalFeaturesAreAvailable } from "../../features/profile/featureProfile";
 import { roomAutomationGateway } from "../../features/roomAutomation/gateway";
@@ -56,7 +56,7 @@ function refreshRunning(): Promise<Set<string>> {
 }
 
 export function MiniDashboard(props: MiniDashboardProps) {
-  const { accounts } = useAccounts();
+  const { accounts, loading: accountsLoading, readIssue, loadAccounts } = useAccounts();
   const { config, saving } = useGlobalConfig();
   const launch = useLaunch();
   const english = config?.app_language === "en-US";
@@ -81,6 +81,9 @@ export function MiniDashboard(props: MiniDashboardProps) {
   useEffect(() => { setTemporary(new Map()); }, [scopeKey]);
   const choices = (id: string) => compatibleCapsulesForAccount(props.modCapsulePool ?? null, id)
     .filter(item => !item.requires_unpack && !item.unpack_recovery_required);
+  const pickerLabels = useMemo(() => capsulePickerLabels((props.modCapsulePool?.capsules ?? [])
+    .filter(item => item.ready && !item.requires_unpack && !item.unpack_recovery_required), english),
+  [props.modCapsulePool, english]);
   const effectiveArgs = (id: string, fallback: string) => {
     if (!temporary.has(id)) return fallback;
     const selected = temporary.get(id);
@@ -110,7 +113,7 @@ export function MiniDashboard(props: MiniDashboardProps) {
     && config?.installed_optional_modules?.includes("automation") === true;
 
   const resize = props.onResize;
-  const extra = (refreshError ? 24 : 0) + (availability?.issues.length ? 24 : 0);
+  const extra = (refreshError ? 24 : 0) + (availability?.issues.length ? 24 : 0) + (readIssue ? 24 : 0);
   useEffect(() => {
     if (!props.busy) resize?.(visible.length, extra);
   }, [resize, props.busy, visible.length, extra]);
@@ -261,10 +264,17 @@ export function MiniDashboard(props: MiniDashboardProps) {
         <button role="menuitem" className="mini-danger" onClick={() => fullAction(props.onKillAll)}>{copy("关闭全部…", "Close all…")}</button>
       </div>}
     {!menuOpen && <span className="mini-announcement" role="status">{footer}</span>}
+    {readIssue && <button className="mini-notice" disabled={accountsLoading} onClick={() => void loadAccounts()}>
+      <AlertCircle size={14} />
+      {readIssue === "unavailable" ? copy("账号读取失败，点击重试", "Accounts unavailable · Retry")
+        : copy(`${readIssue.skipped} 条账号记录未读取，点击重试`, `${readIssue.skipped} entries unreadable · Retry`)}
+    </button>}
     {refreshError && <button className="mini-notice" title={refreshError} onClick={() => void run(async () => { await refreshRunning(); setRefreshError(null); })}><AlertCircle size={14} />{copy("状态刷新失败，点击重试", "Status unavailable · Retry")}</button>}
     {availability && availability.issues.length > 0 && <button className="mini-notice" title={launchGroupIssueDetails(availability.issues)} onClick={() => fullAction(props.onManageGroups)}><AlertCircle size={14} />{copy("方案配置不完整，点击处理", "Scheme needs attention · Edit")}</button>}
     <div className="mini-account-list">
-      {!visible.length && <button className="mini-empty" onClick={() => fullAction(props.onAddAccount)}><Users />{copy("添加账号", "Add account")}</button>}
+      {!visible.length && !readIssue && (accountsLoading
+        ? <span role="status">{copy("正在读取账号", "Loading accounts")}</span>
+        : <button className="mini-empty" onClick={() => fullAction(props.onAddAccount)}><Users />{copy("添加账号", "Add account")}</button>)}
       {visible.map(account => {
         const needsConfig = !eligible(account);
         const progress = launch.progress[account.id];
@@ -282,7 +292,8 @@ export function MiniDashboard(props: MiniDashboardProps) {
         const original = copy("原版", "Original");
         const temporaryChoice = !!group && temporary.has(id);
         const current = options.find(c => c.launch_arguments.trim() === args.trim());
-        const mod = launchModLabel(args, original);
+        const savedChoice = temporaryChoice ? options.find(c => c.launch_arguments.trim() === saved.trim()) : undefined;
+        const mod = (current && pickerLabels.get(current.id)) ?? launchModLabel(args, original);
         const region = accountRegionLabel(account.region);
         const name = account.display_name || id;
         const disabled = props.busy || active || (!account.is_running && !needsConfig && (locked || availability?.can_launch === false));
@@ -306,10 +317,10 @@ export function MiniDashboard(props: MiniDashboardProps) {
                   if (!await props.onAssign!(id, value || null)) throw new Error(copy("切换 Mod 失败，请刷新后重试", "Mod assignment failed. Refresh and retry."));
                 });
               }}>
-              {temporaryChoice && <option value="__saved">{copy("恢复方案", "Restore scheme")} · {launchModLabel(saved, original)}</option>}
+              {temporaryChoice && <option value="__saved">{copy("恢复方案", "Restore scheme")} · {(savedChoice && pickerLabels.get(savedChoice.id)) ?? launchModLabel(saved, original)}</option>}
               {!current && !!args.trim() && <option value="__current" disabled>{mod}</option>}
               <option value="">{original}</option>
-              {options.map(c => <option key={c.id} value={c.id} title={c.launch_arguments}>{launchModLabel(c.launch_arguments, c.name)}</option>)}
+              {options.map(c => <option key={c.id} value={c.id} title={c.launch_arguments}>{pickerLabels.get(c.id) ?? launchModLabel(c.launch_arguments, c.name)}</option>)}
             </select><ChevronDown />
           </div>
           <button className="mini-tool mini-account-action" title={label + " · " + name} disabled={disabled}

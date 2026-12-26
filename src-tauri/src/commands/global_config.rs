@@ -1476,6 +1476,22 @@ mod validation_tests {
     }
 
     #[test]
+    fn steam_only_configuration_keeps_setup_complete_after_restart() {
+        let root = temp_dir("steam_only_setup");
+        let config = GlobalConfig {
+            accounts_dir: root.join("accounts").to_string_lossy().to_string(),
+            steam_path: root.join("Steam").to_string_lossy().to_string(),
+            first_run_complete: true,
+            ..GlobalConfig::default()
+        };
+        config.save(root.to_str().unwrap()).unwrap();
+        let loaded = GlobalConfig::load(root.to_str().unwrap()).unwrap();
+        assert!(loaded.first_run_complete);
+        assert_eq!(loaded.steam_path, config.steam_path);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn load_recovers_account_transaction_before_normalizing_rune_audio_target() {
         let root = temp_dir("rune_audio_after_account_recovery");
         let accounts = root.join("accounts");
@@ -2979,6 +2995,7 @@ impl GlobalConfig {
         if config.first_run_complete
             && config.cn_game_path.trim().is_empty()
             && config.global_game_path.trim().is_empty()
+            && config.steam_path.trim().is_empty()
         {
             config.first_run_complete = false;
             migrated = true;

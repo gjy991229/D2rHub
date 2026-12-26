@@ -1,6 +1,6 @@
 import { BrowserPathField } from "../components/config/BrowserPathField";
 import { DetectedPathButton } from "../components/config/DetectedPathButton";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { SteamPathField, useSteamGameDirectory } from "../components/accounts/SteamPathField";
 import { FolderOpen, HardDrive, Save, ArrowRight, Wrench, AlertTriangle, Globe } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -10,6 +10,7 @@ import { showToast } from "../components/ui/Toast";
 import type { GlobalConfig } from "../store/types";
 import { installationPathFields, validatePathSelection } from "../utils/pathSelection";
 import { resolveLegacyPathMigration, type LegacyPathResolution } from "../utils/legacyConfigMigration";
+import "./setupWizard.css";
 
 interface Props { onComplete: () => void; initialConfig?: GlobalConfig; }
 
@@ -53,6 +54,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
   const [saving, setSaving] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
   const [showError, setShowError] = useState(false);
+  const stepContent = useRef<HTMLDivElement>(null);
   const [isCurrentStepValid, setIsCurrentStepValid] = useState(false);
   const [pathError, setPathError] = useState<string | null>(null);
   const [settingsJsonAvailable, setSettingsJsonAvailable] = useState<Record<"CN" | "Global", boolean | null>>({ CN: null, Global: null });
@@ -95,7 +97,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
   const getMissingSteps = () => {
     const missing: string[] = [];
     if (!config.cn_game_path.trim() && !config.global_game_path.trim() && !steamGame) {
-      missing.push("请配置国服、国际服或 Steam 的游戏安装目录");
+      missing.push(en ? "Select a China, Global, or Steam game installation." : "请配置国服、国际服或 Steam 的游戏安装目录");
     }
     return missing;
   };
@@ -103,6 +105,10 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
   const handleComplete = async () => {
     if (!allStepsFilled()) {
       setShowError(true);
+      requestAnimationFrame(() => {
+        const viewport = stepContent.current;
+        if (viewport) viewport.scrollTop = viewport.scrollHeight;
+      });
       return;
     }
     setSaving(true);
@@ -137,28 +143,33 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     }
   };
 
+  const gameDirectoryHint = en ? "Select the Diablo II Resurrected folder containing D2R.exe." : "选择包含 D2R.exe 的 Diablo II Resurrected 文件夹。";
   const steps = [
-    { key: "cn_battle_net_path" as const, title: "国服战网客户端", desc: "最终选择 Battle.net.exe；添加国服账号时必填，仅使用国际服时可跳过",
+    { key: "cn_battle_net_path" as const, title: en ? "CN Battle.net client" : "国服战网客户端",
+      desc: en ? "Select Battle.net.exe for China accounts." : "使用国服账号时，选择国服战网的 Battle.net.exe。",
       icon: <HardDrive size={20} />,
-      placeholder: "浏览选择国服 Battle.net.exe", isFile: true, required: false,
+      placeholder: en ? "Select Battle.net.exe" : "浏览选择国服 Battle.net.exe", isFile: true, required: false,
       value: config.cn_battle_net_path, setValue: (v:string)=>setConfig(c=>({...c,cn_battle_net_path:v})), detected: detected.battleNet },
-    { key: "cn_game_path" as const, title: "国服游戏安装目录", desc: "最终选择 Diablo II Resurrected 文件夹，内含 D2R.exe；前缀路径不限",
+    { key: "cn_game_path" as const, title: en ? "CN game directory" : "国服游戏安装目录", desc: gameDirectoryHint,
       icon: <FolderOpen size={20} />,
-      placeholder: "浏览选择国服游戏安装目录", isFile: false, required: false,
+      placeholder: en ? "Select the CN game folder" : "浏览选择国服游戏安装目录", isFile: false, required: false,
       value: config.cn_game_path, setValue: (v:string)=>setConfig(c=>({...c,cn_game_path:v})), detected: detected.battleGame },
-    { key: "cn_saved_games_path" as const, title: "国服配置目录（可选）", desc: "最终选择 Diablo II Resurrected (CN) 文件夹；前缀路径不限，不要求 Settings.json",
+    { key: "cn_saved_games_path" as const, title: en ? "CN settings folder (optional)" : "国服配置目录（可选）",
+      desc: en ? "Select the Diablo II Resurrected (CN) folder, even if it has no Settings.json yet." : "选择 Diablo II Resurrected (CN) 文件夹，无需预先创建 Settings.json。",
       icon: <Save size={20} />,
-      placeholder: "浏览选择国服配置目录", isFile: false, required: false,
+      placeholder: en ? "Select the CN settings folder" : "浏览选择国服配置目录", isFile: false, required: false,
       value: config.cn_saved_games_path, setValue: (v:string)=>setConfig(c=>({...c,cn_saved_games_path:v})), detected: detected.cnSavedGames },
-    { key: "global_game_path" as const, title: "国际服游戏安装目录", desc: "最终选择 Diablo II Resurrected 文件夹，内含 D2R.exe；前缀路径不限",
+    { key: "global_game_path" as const, title: en ? "Global game directory" : "国际服游戏安装目录", desc: gameDirectoryHint,
       icon: <FolderOpen size={20} />,
-      placeholder: "浏览选择国际服游戏安装目录", isFile: false, required: false,
+      placeholder: en ? "Select the Global game folder" : "浏览选择国际服游戏安装目录", isFile: false, required: false,
       value: config.global_game_path, setValue: (v:string)=>setConfig(c=>({...c,global_game_path:v})), detected: detected.battleGame },
-    { key: "global_saved_games_path" as const, title: "国际服配置目录（可选）", desc: "最终选择 Diablo II Resurrected 文件夹；前缀路径不限，不要求 Settings.json",
+    { key: "global_saved_games_path" as const, title: en ? "Global settings folder (optional)" : "国际服配置目录（可选）",
+      desc: en ? "Select the Diablo II Resurrected folder, even if it has no Settings.json yet." : "选择 Diablo II Resurrected 文件夹，无需预先创建 Settings.json。",
       icon: <Save size={20} />,
-      placeholder: "浏览选择国际服配置目录", isFile: false, required: false,
+      placeholder: en ? "Select the Global settings folder" : "浏览选择国际服配置目录", isFile: false, required: false,
       value: config.global_saved_games_path, setValue: (v:string)=>setConfig(c=>({...c,global_saved_games_path:v})), detected: detected.globalSavedGames },
-    { key: "browser_path" as const, title: "浏览器", desc: "用于多账号浏览器隔离（可选，仅支持 Chrome/Edge）",
+    { key: "browser_path" as const, title: en ? "Browser" : "浏览器",
+      desc: en ? "Optional browser isolation for multiple accounts. Chrome and Edge are supported." : "用于多账号浏览器隔离（可选，仅支持 Chrome/Edge）",
       icon: <Globe size={20} />,
       placeholder: "浏览选择浏览器路径（可选）", isFile: true, required: false,
       value: config.browser_path,
@@ -247,8 +258,8 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
     ].filter((entry): entry is [string, string] => Boolean(entry[1]));
 
     return (
-      <div className="flex-1 flex items-center justify-center px-6">
-        <div className="setup-sheet w-[560px] account-line px-6 py-5">
+      <div className="setup-stage">
+        <div className="setup-sheet w-[560px] px-6 py-5 overflow-y-auto">
           <div className="flex items-start gap-3 mb-5">
             <div className="swiss-mark shrink-0">
               <AlertTriangle size={16} className="text-warning" strokeWidth={1.8} />
@@ -301,9 +312,9 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
       : "配置游戏路径，只需一次";
 
   return (
-    <div className="flex-1 flex items-center justify-center px-6">
-      <div className="setup-sheet w-[520px] account-line px-6 py-5">
-        <div className="flex items-center gap-3 mb-5">
+    <div className="setup-stage">
+      <div className="setup-sheet setup-flow w-[520px]">
+        <div className="setup-heading flex items-center gap-3">
           <div className="swiss-mark shrink-0">
             <Wrench size={16} className="text-text-secondary" strokeWidth={1.8} />
           </div>
@@ -313,7 +324,7 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
           </div>
         </div>
 
-        <div className="flex items-center justify-center gap-2 mb-5">
+        <div className="setup-steps flex items-center justify-center gap-2">
           {steps.map((s, i) => (
             <React.Fragment key={i}>
               <button disabled={saving} onClick={()=>setCurrentStep(i)} aria-label={`${i + 1}. ${s.title}`} title={s.title}
@@ -326,10 +337,11 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
           ))}
         </div>
 
-        <div className="rounded-card p-4 mb-4"
+        <div ref={stepContent} className="setup-step-content" key={current.key}>
+        <div className="rounded-card p-4"
           style={{ background: "var(--surface-tile-soft, var(--surface-card))", border: "1px solid var(--border-default)" }}>
           <div className="flex items-center gap-3 mb-4">
-            <div className="w-9 h-9 rounded-[14px] flex items-center justify-center"
+            <div className="w-9 h-9 shrink-0 rounded-[14px] flex items-center justify-center"
               style={{ background: "var(--surface-hover)", border: "1px solid var(--border-default)" }}>
               <span className="text-text-secondary">{current.icon}</span>
             </div>
@@ -343,9 +355,10 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
             <BrowserPathField type={config.browser_type} path={config.browser_path} en={en} disabled={saving}
               onChange={(type, path) => setConfig(c => ({ ...c, browser_type: type, browser_path: path }))} />
           ) : (
-            <div className="flex items-center gap-2">
+            <div className="setup-path-row flex items-center gap-2">
               <input
-                className="line-input flex-1 h-9 px-3.5 text-md font-mono placeholder:text-text-muted/40"
+                className="line-input min-w-0 flex-1 h-9 px-3.5 text-md font-mono placeholder:text-text-muted/40"
+                aria-label={current.title}
                 disabled={saving} aria-invalid={pathError ? true : undefined} aria-describedby={pathError ? "setup-path-error" : undefined}
                 value={current.value} onChange={e=>current.setValue(e.target.value)}
                 placeholder={current.placeholder}
@@ -376,17 +389,19 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
               style={{ background: "var(--toast-warning-bg)", border: "1px solid var(--toast-warning-border)" }}>
               <AlertTriangle size={14} className="text-warning shrink-0 mt-0.5" />
               <p className="text-xs text-text-secondary leading-relaxed">
-                当前目录中未找到 Settings.json。保存新的配置目录时，Hub 会创建默认模板。
+                {en ? "Settings.json was not found. Hub will create a default template when you save this new folder." : "当前目录中未找到 Settings.json。保存新的配置目录时，Hub 会创建默认模板。"}
               </p>
             </div>
           )}
 
-          {(current.key === "cn_battle_net_path" || current.key === "cn_game_path" || current.key === "cn_saved_games_path"
-            || current.key === "global_game_path" || current.key === "global_saved_games_path") && (
+          {current.key.startsWith("cn_") && (
+            <button type="button" className="setup-skip mt-3 text-xs" disabled={saving} onClick={() => setCurrentStep(3)}>
+              {en ? "Go to Global or Steam" : "直接配置国际服或 Steam"}
+            </button>
+          )}
+          {current.key === "global_game_path" && (
             <p className="text-xs text-text-muted mt-3">
-              {current.key.startsWith("global_")
-                ? "国际服支持 Token 直启和 Steam。Steam 版可自动识别游戏安装目录。"
-                : "添加国服账号需要国服战网客户端和游戏安装目录；仅使用国际服时可跳过。"}
+              {en ? "For Steam only, leave the Global game directory blank. Hub detects the game in your Steam library." : "国际服支持 Token 直启和 Steam。仅使用 Steam 时可留空上方的国际服游戏目录，Hub 会从 Steam 库自动识别。"}
             </p>
           )}
 
@@ -397,11 +412,11 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
           )}
         </div>
 
-        {pathError && <p id="setup-path-error" role="alert" className="text-xs text-error mb-4">{pathError}</p>}
+        {pathError && <p id="setup-path-error" role="alert" className="text-xs text-error mt-3 break-all">{pathError}</p>}
 
         {/* Validation error */}
         {showError && !allStepsFilled() && (
-          <div className="flex items-start gap-2 px-4 py-3 rounded-card mb-4 animate-slide-up"
+          <div role="alert" className="flex items-start gap-2 px-4 py-3 rounded-card mt-3 animate-slide-up"
             style={{ background: "rgba(255,59,48,0.10)", border: "1px solid rgba(255,59,48,0.12)" }}>
             <AlertTriangle size={14} className="text-error shrink-0 mt-0.5" />
             <div className="text-sm">
@@ -410,9 +425,10 @@ export function SetupWizard({ onComplete, initialConfig }: Props) {
             </div>
           </div>
         )}
+        </div>
 
         {/* Navigation */}
-        <div className="flex items-center justify-between">
+        <div className="setup-navigation flex items-center justify-between">
           <button onClick={()=>setCurrentStep(i=>Math.max(0,i-1))} disabled={currentStep===0 || saving}
             className="control-btn disabled:opacity-30">上一步</button>
           {currentStep<steps.length-1 ? (

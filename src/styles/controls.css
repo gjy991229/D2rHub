@@ -36,6 +36,9 @@
   background: color-mix(in srgb, var(--error) 16%, transparent);
 }
 .ui-button:not(:disabled):active { opacity: .8; }
+.ui-input:not([aria-invalid=true]):not(:focus) { border-color: var(--border-default); }
+.ui-input:not([aria-invalid=true]):enabled:not(:focus):hover { border-color: var(--border-strong); }
+.ui-input[aria-invalid=true] { border-color: var(--error); }
 .ui-input:focus {
   border-color: var(--border-focus);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
@@ -73,6 +76,18 @@
 .section-nav > button:hover { color: var(--text-primary); }
 .section-nav > button:is([aria-selected=true], [aria-pressed=true]) { color: var(--text-primary); border-bottom-color: currentColor; font-weight: 600; }
 .section-nav > button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
+:is(.accounts-settings-panel,.mod-library-navigation) .section-nav > button:is([aria-selected=true],[aria-pressed=true]) {
+  position: relative;
+  border-bottom-color: transparent;
+}
+:is(.accounts-settings-panel,.mod-library-navigation) .section-nav > button:is([aria-selected=true],[aria-pressed=true])::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 -2px;
+  height: 2px;
+  transform-origin: left center;
+  background: currentColor;
+}
 .mod-library-navigation > .section-nav { border-bottom: 0; }
 
 .setup-step-index { width: 32px; height: 32px; flex-shrink: 0; border-radius: 50%; background: var(--surface-control); border: 1px solid var(--border-default); color: var(--text-secondary); font-variant-numeric: tabular-nums; }

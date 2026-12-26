@@ -1,38 +1,91 @@
 /* Shared desktop materials and interaction states across main, auxiliary and settings windows. */
 
 :root[data-theme] .dashboard-surface .account-grid-heading {
-  padding-block: 18px 14px;
+  padding-block: 15px 13px;
   gap: 10px 18px;
 }
 
+:is([data-theme="onyx"],[data-theme="forest"],[data-theme="midnight"]) :is(.swiss-mark,.mini-titlebar,.theme-live-title) img {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+.dashboard-surface .top-nav-material .icon-btn svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.7;
+}
+.dashboard-surface .dashboard-actionbar::after {
+  content: "";
+  position: absolute;
+  inset: auto 30px 0;
+  height: 1px;
+  background: var(--card-edge);
+}
+.dashboard-launch-controls .ui-button--primary { min-height: 34px; gap: 7px; }
+.dashboard-launch-controls .ui-button--primary .tabular-nums {
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  line-height: 1;
+}
+.dashboard-actionbar .control-btn svg:not(.lucide-chevron-down,.lucide-chevron-right,.lucide-play) {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.7;
+}
+:root[data-theme] .dashboard-launch-controls .control-btn:not(.danger-control) {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+@media (min-width: 861px) {
+  .dashboard-actionbar .dashboard-quick-controls { margin-inline-start: -7px; gap: 6px; }
+  .dashboard-actionbar .dashboard-manage-controls { margin-inline-end: -10px; }
+  .dashboard-actionbar .dashboard-launch-controls { gap: 8px; }
+}
+@media (max-width: 860px) {
+  .dashboard-surface .dashboard-actionbar::after { inset-inline: 20px; }
+  :root[data-theme] .dashboard-surface .top-nav-material { padding-inline: 18px; }
+}
 
 .roster-filters, .roster-views {
-  border-radius: 9px;
+  border-radius: 8px;
   padding: 3px;
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  background: var(--segment-track);
 }
 
 .roster-filters button, .roster-views button {
   padding: 3px 9px;
   min-height: 26px;
   border-radius: 6px;
+  font-size: var(--text-control);
   transition: background-color var(--motion-change), color var(--motion-change);
 }
 
-.roster-filters button[aria-pressed=true], .roster-views button[aria-pressed=true] {
-  background: var(--surface-card);
-  color: var(--text-primary);
-  box-shadow: 0 1px 3px rgb(0 0 0 / .10);
+/* The selection travels independently of the labels and of drag transforms. */
+:is(.roster-filters,.roster-views,.mod-catalog-editions) button, .settings-navigation-unified .settings-navigation-item {
+  position: relative;
+  isolation: isolate;
+}
+:is(.roster-filters,.roster-views) button[aria-pressed=true]::before,
+.mod-catalog-editions button[aria-selected=true]::before,
+.settings-navigation-item[aria-selected=true]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  background: var(--segment-selected);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .09);
+  border-radius: inherit;
+  z-index: -1;
+  pointer-events: none;
 }
 
 .roster-filters button span {
-  opacity: .78;
+  opacity: .9;
+  font-weight: 500;
 }
 
 :root[data-theme] .dashboard-surface [data-view=cards] .account-tile {
-  border-radius: 16px;
-  border-color: color-mix(in srgb, var(--border-default) 82%, transparent);
-  box-shadow: 0 2px 5px rgb(18 26 30 / .035);
+  box-shadow: 0 1px 2px rgb(12 28 16 / .04);
   transition: border-color var(--motion-change), background-color var(--motion-change), box-shadow var(--motion-change);
 }
 
@@ -42,11 +95,6 @@
 
 :root[data-theme] .dashboard-surface [data-view=cards] .account-tile[data-batch-selected=true] {
   border-color: var(--border-focus);
-}
-
-:root[data-theme] .dashboard-surface [data-view=cards] .tile-core {
-  padding: 15px 16px 10px;
-  gap: 12px;
 }
 
 :root[data-theme] .dashboard-surface [data-view=cards] .tile-top {
@@ -72,7 +120,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 2px 7px;
+  gap: 2px 9px;
   min-width: 0;
 }
 
@@ -82,7 +130,7 @@
   padding: 0;
   min-height: 18px;
   height: auto;
-  font-size: var(--text-2xs);
+  font-size: var(--text-control);
   line-height: 1.3;
   color: var(--text-muted);
   font-weight: 400;
@@ -90,18 +138,19 @@
 
 :root[data-theme] .dashboard-surface [data-view=cards] .tile-name {
   max-width: 100%;
-  font-size: var(--text-md);
-  letter-spacing: -.025em;
+  font-size: var(--text-account);
+  letter-spacing: -.015em;
 }
 
 :root[data-theme] .dashboard-surface [data-view=cards] .account-status-control {
   position: static;
-  gap: 4px;
-  min-height: 28px;
+  gap: 6px;
+  height: 24px;
+  margin-inline-end: -6px;
 }
 
 :root[data-theme] .dashboard-surface [data-view=cards] .account-status-label {
-  font-size: var(--text-2xs);
+  font-size: var(--text-control);
 }
 
 :root[data-theme] .dashboard-surface [data-view=cards] .tag-row {
@@ -113,14 +162,44 @@
   margin-inline-start: auto;
 }
 
-:root[data-theme] .dashboard-surface [data-view=cards] .bottom-row {
-  padding-top: 8px;
+:root[data-theme] .dashboard-surface [data-view=cards] .account-location { margin-top: 3px; }
+:root[data-theme] .dashboard-surface [data-view=cards] .account-location .hig-badge + .hig-badge {
+  padding-inline-start: 9px;
+  border-inline-start: 1px solid var(--border-default);
+  border-radius: 0;
 }
-
+:root[data-theme] .dashboard-surface [data-view=cards] .account-mod-selector-trigger {
+  height: 24px; font-size: var(--text-caption); gap: 5px;
+}
+:root[data-theme] .dashboard-surface [data-view=cards] .account-card-actions { gap: 8px; }
+:root[data-theme] .dashboard-surface [data-view=cards] .account-card-actions button {
+  font-size: var(--text-control);
+  line-height: 1.4;
+  gap: 5px;
+}
+.account-card-actions svg:not(.lucide-chevron-down) { width: 14px; height: 14px; stroke-width: 1.75; }
+.account-card-actions .account-more-trigger { padding-right: 2px; }
 :root[data-theme] .dashboard-surface [data-view=cards] .account-card-actions > .primary-cta:not(:disabled) {
-  background: var(--surface-hover);
+  background: var(--action-surface);
   color: var(--text-primary);
   border-color: transparent;
+}
+:root[data-theme] .dashboard-surface [data-view=cards] .account-card-actions > .primary-cta:enabled:is(:hover,:focus-visible) {
+  background: var(--cta-bg);
+  color: var(--cta-text);
+}
+
+@media (max-height: 520px) {
+  :root[data-theme] .dashboard-surface .top-nav-material { height: 39px; }
+  :root[data-theme] .dashboard-surface .dashboard-actionbar { padding-block: 1px 7px; row-gap: 4px; }
+  :root[data-theme] .dashboard-surface .account-grid-heading { padding-block: 7px; }
+  :root[data-theme] .dashboard-surface [data-view=cards] .tile-core { padding: 10px 13px 8px; gap: 7px; }
+  :root[data-theme] .dashboard-surface [data-view=cards] .bottom-row { padding-top: 6px; }
+  :root[data-theme] .dashboard-surface [data-view=cards] .account-tile { min-height: 0; }
+}
+@media (max-width: 540px) {
+  .dashboard-surface .top-nav-material > div:last-child { gap: 2px; }
+  .roster-filters button, .roster-views button { padding-inline: 6px; }
 }
 
 :root[data-theme] .dashboard-surface [data-view=list] :is(.account-identity, .account-identity-text, .account-location) {
@@ -173,6 +252,9 @@
 }
 
 :root[data-theme] .settings-workspace .settings-navigation-item[data-active=true] {
+  background: transparent;
+}
+.settings-navigation-item[aria-selected=true]::before {
   background: var(--surface-active);
   box-shadow: none;
 }
@@ -194,7 +276,46 @@
 }
 
 :root[data-theme] .settings-workspace .settings-input {
-  border-radius: 8px;
+  border-radius: var(--radius-input);
+}
+
+/* Only editable fields share the input surface. Read-only paths keep the recessed fill. */
+:root[data-theme] .settings-workspace :is(.settings-input,.line-input,.line-select):enabled:not([readonly]) {
+  background-color: var(--input-bg);
+  color: var(--input-text);
+}
+:root[data-theme] .settings-workspace #account-settings-panel :is(label,.account-mod-readonly > span) {
+  font-size: var(--text-control);
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+#account-settings-panel .account-mod-readonly code { font-size: var(--text-caption); }
+#account-settings-panel :is(.ui-input,.combo-input input,.combo-field input) {
+  font-size: var(--text-field);
+  line-height: 1.4;
+}
+:root[data-theme] .settings-workspace .control-btn {
+  font-size: var(--text-control);
+  font-weight: 500;
+}
+.settings-navigation-unified .settings-navigation-group + .settings-navigation-group { margin-top: 16px; }
+@media (max-height: 670px) {
+  .settings-workspace .settings-navigation-unified .settings-navigation-item {
+    min-height: 32px;
+    padding-block: 5px;
+  }
+  .settings-workspace .settings-navigation-unified .settings-navigation-group + .settings-navigation-group {
+    margin-top: 10px;
+  }
+  .settings-workspace .settings-navigation-heading { padding-bottom: 4px; }
+}
+@media (max-height: 460px) {
+  .settings-modal-size .modal-header { padding-block: 7px; }
+  .settings-modal-size .modal-body { padding-bottom: 10px; }
+  .settings-modal-size .settings-center-shell { max-height: calc(100dvh - 92px); }
+  :root[data-theme] .settings-workspace .settings-page-heading { padding-block: 0 5px; }
+  :root[data-theme] .settings-workspace .settings-page-heading h2 { font-size: var(--text-md); }
 }
 
 .settings-panel-scroll {
@@ -373,33 +494,33 @@
 
 @keyframes workspace-arrive {
   from {
-    opacity: 0;
-    transform: translateY(4px);
+    opacity: .5;
+    translate: 0 4px;
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    translate: 0 0;
   }
 }
 
 @scope (:root[data-motion="full"]) {
-  .settings-panel-scroll {
-    animation: workspace-arrive var(--motion-enter) var(--ease-settle);
+  .settings-panel-scroll, .account-init-heading, .mod-processing-panel, .mod-batch-panel, .mod-library-entry-details {
+    animation: workspace-arrive var(--motion-change) var(--ease-settle);
   }
-  .ui-button, .account-quick-toggle, .account-more-trigger {
-    transition: background-color var(--motion-change), border-color var(--motion-change), transform var(--motion-press) var(--ease-settle);
+  :is(.ui-button,.account-quick-toggle,.account-more-trigger,.account-card-actions .primary-cta) {
+    transition: color var(--motion-change), background-color var(--motion-change), border-color var(--motion-change), scale var(--motion-press) var(--ease-settle);
   }
-  .ui-button:not(:disabled):active, .account-quick-toggle:active, .account-more-trigger:active {
-    transform: scale(.98);
+  :is(.ui-button,.account-quick-toggle,.account-more-trigger,.account-card-actions .primary-cta):enabled:active {
+    scale: .975;
   }
   .hub-switch > span {
-    transition: transform var(--motion-change) var(--ease-settle);
+    transition: transform var(--motion-enter) var(--ease-settle);
   }
   .hub-switch {
     transition: background-color var(--motion-change), border-color var(--motion-change), scale var(--motion-press) var(--ease-settle);
   }
   .hub-switch:not(:disabled):active {
-    scale: .94;
+    scale: .96;
   }
   .roster-filters button, .roster-views button, :root[data-theme] .dashboard-actionbar .control-btn {
     transition: color var(--motion-change), background-color var(--motion-change), scale var(--motion-press) var(--ease-settle);
@@ -410,18 +531,23 @@
   .settings-help-disclosure > summary > svg {
     transition: transform var(--motion-change) var(--ease-settle);
   }
-  .settings-help-disclosure[open]::details-content {
-    animation: workspace-arrive var(--motion-change) var(--ease-settle);
+  .settings-nav-symbol, .mini-account, .mini-dot, .account-status-dot, .account-status-label {
+    transition: color var(--motion-change), background-color var(--motion-change), opacity var(--motion-change);
+  }
+  .theme-live-window, .theme-live-readout, .setup-step-index {
+    transition: background-color var(--motion-change), border-color var(--motion-change), color var(--motion-change);
+  }
+  .settings-workspace .section-nav button {
+    transition: color var(--motion-change), border-color var(--motion-change);
   }
 }
 
-@scope (:root[data-motion="reduced"]) {
-  *, *::before, *::after {
-    scroll-behavior: auto!important;
-    animation-duration: .01ms!important;
-    animation-iteration-count: 1!important;
-    transition-duration: .01ms!important;
-  }
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  scroll-behavior: auto!important;
+  animation: none!important;
+  transition: none!important;
 }
 
 .theme-live-preview {
@@ -532,7 +658,7 @@
       border-color var(--motion-change), opacity var(--motion-change), scale var(--motion-press) var(--ease-settle);
   }
   :root[data-theme] :is(.control-btn, .icon-btn, .preset-pill, .mini-account-action, .section-nav button):enabled:active {
-    scale: .96;
+    scale: .975;
   }
   #account-settings-panel, .scheme-body, .mini-more-menu {
     animation: workspace-arrive var(--motion-change) var(--ease-settle);

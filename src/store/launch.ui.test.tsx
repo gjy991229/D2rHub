@@ -26,7 +26,29 @@ const failed: LaunchResult = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useLaunch.setState({ launching: false, results: [], error: null, progress: {}, logs: [] });
+  useLaunch.setState({ launching: false, results: [], retryFailed: null, error: null, progress: {}, logs: [] });
+});
+
+it("retries only eligible failures and preserves the original scheme and temporary choices", async () => {
+  mocks.invokeCommand.mockResolvedValueOnce([confirmed, failed, { ...failed, account_id: "removed" }])
+    .mockResolvedValueOnce([{ ...confirmed, account_id: "two" }]);
+  await useLaunch.getState().startSavedScheme("daily", 7, ["one", "two", "removed"], { one: "A", two: null });
+  const retry = useLaunch.getState().retryFailed!;
+  await retry(["one"]);
+  expect(mocks.invokeCommand).toHaveBeenCalledTimes(1);
+  await retry(["one", "two"]);
+  expect(mocks.invokeCommand).toHaveBeenLastCalledWith("launch_saved_scheme", {
+    id: "daily", revision: 7, accountIds: ["two"], modChoices: { two: null },
+  });
+  expect(useLaunch.getState().retryFailed).toBeNull();
+  await retry(["two"]);
+  expect(mocks.invokeCommand).toHaveBeenCalledTimes(2);
+});
+
+it("never turns a failed Battle.net-only request into a game launch", async () => {
+  mocks.invokeCommand.mockResolvedValueOnce([failed]);
+  await useLaunch.getState().startBattleNetOnly(["two"]);
+  expect(useLaunch.getState().retryFailed).toBeNull();
 });
 
 for (const mode of ["accounts", "scheme"] as const) {

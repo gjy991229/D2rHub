@@ -128,7 +128,7 @@ export function ShortcutsPanel({
           {isEnglish ? "Launch scheme shortcuts" : "启动方案快捷键"}
         </h2>
         <p className="text-2xs text-text-muted">
-          {isEnglish ? "Assign global shortcuts to up to three saved schemes. Save settings to apply." : "最多为三个已保存的启动方案配置全局快捷键，按下即可启动。保存设置后生效。"}
+          {isEnglish ? "Assign global shortcuts to up to three saved schemes. Changes apply when you switch sections or close Settings." : "最多为三个已保存的启动方案配置全局快捷键。切换分类或关闭设置时自动保存并生效。"}
         </p>
         {[0, 1, 2].map(slot => {
           const binding = config.launch_scheme_shortcuts?.[slot];

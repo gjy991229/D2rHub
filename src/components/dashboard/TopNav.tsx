@@ -159,11 +159,11 @@ export function TopNav({
         className="top-nav-material shrink-0 flex items-center px-4 select-none"
         data-tauri-drag-region
       >
-        <div className="flex items-center gap-2.5 mr-5" data-tauri-drag-region>
+        <div className="flex items-center gap-2 mr-3" data-tauri-drag-region>
           <span className="swiss-mark">
-            <img src="/logo.png" alt="" className="w-[18px] h-[18px] object-contain opacity-90" />
+            <img src="/logo.png" alt="" className="w-6 h-6 object-contain" />
           </span>
-          <span data-tauri-drag-region className="text-xs font-semibold text-text-secondary tracking-normal h-5 flex items-center">
+          <span data-tauri-drag-region className="text-md font-semibold text-text-primary tracking-tight h-5 flex items-center">
             D2RHub
           </span>
         </div>

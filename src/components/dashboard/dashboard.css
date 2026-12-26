@@ -15,8 +15,7 @@
 .dashboard-empty .primary-cta { min-height: 36px; padding-inline: 16px; }
 .account-quick-popover .scheme-settings-error { white-space: normal; line-height: 1.6; }
 .account-quick-popover .position-chip[aria-pressed="true"] { border-color: var(--accent); color: var(--text-primary); }
-.launch-group-panel-favorite[aria-pressed="true"] { color: var(--accent); }
-@scope (:root[data-motion="reduced"]) { .dashboard-surface .animate-card-in { animation: none; } }
+.launch-group-panel-favorite[aria-pressed="true"] { color: var(--warning); }
 
 /* Let the outer viewport scroll before the toolbar and activity list crowd out the account grid. */
 .dashboard-body > .dashboard-workspace {

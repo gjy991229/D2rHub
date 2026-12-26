@@ -7,7 +7,7 @@ import { NavigationChoice } from "./NavigationChoice";
 import { ModProcessorStatus } from "./ModProcessorStatus";
 import { ModPageHeader } from "./ModPageHeader";
 import { ModFeatureChoice as FeatureChoice } from "./ModFeatureChoice";
-import { capsuleBaseModLabel, capsuleFeatureLabels } from "../../modCapsules/model";
+import { accountModEdition, capsuleBaseModLabel, capsuleFeatureLabels } from "../../modCapsules/model";
 import { AUDIO_MOD_NAME_MAX_LENGTH } from "../../../utils/audioModName";
 import { validateTrackingTarget } from "../../../utils/trackingTarget";
 import { AUDIO_TELEMETRY_FEATURE_ID, IN_GAME_ROOM_TOOLS_FEATURE_ID, ESC_NEXT_GAME_FEATURE_ID, AUTO_EXIT_ON_DEATH_FEATURE_ID } from "../../mods/featureContract";
@@ -28,11 +28,16 @@ function navigateChoices(event: KeyboardEvent<HTMLDivElement>) {
 /** The form renders one explicit workflow draft; it does not own navigation or scanning. */
 export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowController }) {
   const blockedReasonId = useId();
+  const targetSummaryId = useId();
   const [navigation, setNavigation] = useState(false);
   const [inventory, setInventory] = useState(false);
   const { draft, inspection, analysis, actions, en: isEnglish, minimalMode } = workflow;
   if (!draft || !analysis) return null;
-  const initializedAccounts = workflow.accounts;
+  const library = draft.origin === "library";
+  const filesOnly = library && draft.installationOnly;
+  const initializedAccounts = library
+    ? workflow.accounts.filter(account => accountModEdition(account, workflow.catalog.pool) === draft.edition)
+    : workflow.accounts;
   const trackingTarget = validateTrackingTarget(draft.accountId, initializedAccounts);
   const targetReady = !!draft.installationOnly || trackingTarget.valid;
   const inspectionState = inspection.state;
@@ -48,6 +53,18 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
   const outputName = draft.recipe.kind === "create" ? (replaceSource ? sourceName : draft.recipe.name) : "";
   const isAugment = analysis.augment;
   const isAddingFeatures = analysis.augment && !analysis.updating && !analysis.roomOptionsChanged;
+  const outputMod = targetModName || outputName.trim() || (isEnglish ? "Enter a new name" : "请填写新名称");
+  const sourceMod = draft.recipe.kind === "augment" && analysis.updating
+    ? draft.recipe.sourceOverride ?? analysis.selected?.source_mod_name ?? (isEnglish ? "Saved recipe" : "已保存配方")
+    : targetModName || sourceName || (isEnglish ? "Original game" : "原版游戏");
+  const currentMod = inspectionState?.current_mod_name || (isEnglish ? "Original game" : "原版游戏");
+  const accountName = trackingTarget.valid ? trackingTarget.account.display_name || trackingTarget.account.id : "—";
+  const changesAccount = library && !draft.installationOnly && trackingTarget.valid
+    && (!isAugment || inspectionState?.current_mod_name?.toLowerCase() !== targetModName.toLowerCase());
+  const assignedIds = filesOnly && isAugment
+    ? workflow.catalog.pool?.capsules.find(item => item.edition === draft.edition && item.origin === "scanned"
+      && item.name.toLowerCase() === targetModName.toLowerCase())?.assigned_account_ids
+    : undefined;
   const outputNameError = analysis.nameError;
   const showNameError = !!outputName && !!analysis.nameError && !workflow.prepared;
   const inheritedFeatureGroups = analysis.inherited;
@@ -76,6 +93,22 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
   const selectProcessedMod = (modName: string) => actions.changeRecipe({ kind: "augment", modName });
   const selectNewMod = () => actions.changeRecipe({ kind: "create", source: null, name: "" });
   const setOutputName = (name: string) => { if (draft.recipe.kind === "create") actions.changeRecipe({ ...draft.recipe, name }); };
+  const actionLabel = () => {
+    if (preparing) return isEnglish ? "Processing…" : "正在加工…";
+    if (workflow.prepared) return isEnglish ? "Retry application" : "重试应用";
+    if (workflow.processorReady === null) return isEnglish ? "Checking processor…" : "正在读取加工器…";
+    if (!workflow.processorReady) return isEnglish ? "Repair Hub installation" : "请修复 Hub 安装";
+    if (!isAugment) {
+      if (draft.installationOnly) return isEnglish ? "Process Mod" : "开始加工";
+      return isEnglish ? "Process and apply" : "开始加工并应用";
+    }
+    if (changesAccount) {
+      if (isAddingFeatures) return isEnglish ? "Add and apply" : "增补并应用";
+      return isEnglish ? "Update and apply" : "更新并应用";
+    }
+    if (isAddingFeatures) return isEnglish ? "Add selected modules" : "增补所选模块";
+    return isEnglish ? "Verify and update" : "校验并更新";
+  };
   return (
     <div className="mod-workspace mod-processing-panel" data-processing-mode={operationKind}>
       <ModPageHeader title={isEnglish ? "Mod Processing" : "Mod 加工"}
@@ -103,23 +136,27 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
       <section className="mod-processing-section mod-processing-target">
         <div className="mod-processing-section-heading">
           <div>
-            <h3>{draft.installationOnly ? (isEnglish ? "Game installation" : "游戏安装目录") : (isEnglish ? "Target account" : "加工目标")}</h3>
+            <h3>{library ? (isEnglish ? "Apply to" : "应用范围") : draft.installationOnly ? (isEnglish ? "Game installation" : "游戏安装目录") : (isEnglish ? "Target account" : "加工目标")}</h3>
             <span className="micro-meta">{draft.edition === "Steam" ? "Steam" : draft.edition === "CN" ? (isEnglish ? "China edition" : "国服") : (isEnglish ? "Global edition" : "国际服")}</span>
-            <p>{draft.installationOnly ? (isEnglish ? "Copy the generated launch arguments to your game launcher." : "无需账号，完成后将生成的启动参数配置到游戏启动器。") : isEnglish ? "The selected account receives the generated launch arguments." : "加工完成后会自动写入这个账号的启动参数。"}</p>
+            <p>{filesOnly
+              ? (isEnglish ? "Keep account launch settings. Use the updated files on the next game launch." : "保留账号启动参数。下次启动游戏时加载更新后的文件。")
+              : draft.installationOnly ? (isEnglish ? "Copy the generated launch arguments to your game launcher." : "无需账号，完成后将生成的启动参数配置到游戏启动器。")
+              : isEnglish ? "The selected account will use this Mod on its next launch." : "所选账号下次启动时将使用此 Mod。"}</p>
           </div>
         </div>
         <div className="mod-section-body">
-          {!draft.installationOnly && (
+          {(library || !draft.installationOnly) && (
           <select
             className="settings-input mod-processing-account-select"
-            aria-label={isEnglish ? "Target account" : "加工目标账号"}
-            value={trackingTarget.valid ? trackingTarget.account.id : ""}
-            disabled={initializedAccounts.length === 0 || preparing}
+            aria-label={library ? (isEnglish ? "Apply to" : "应用范围") : (isEnglish ? "Target account" : "加工目标账号")}
+            value={draft.accountId}
+            disabled={preparing || (!initializedAccounts.length && (!library || draft.installationOnly))}
             onChange={(event) => void actions.chooseTarget(event.target.value)}
           >
-            <option value="" disabled>{initializedAccounts.length ? (isEnglish ? "Select an account" : "请选择账号") : (isEnglish ? "No initialized accounts" : "暂无已初始化账号")}</option>
+            {library && <option value="">{isEnglish ? "Files only · Keep account assignments" : "仅处理文件，保留账号分配"}</option>}
+            {!draft.installationOnly && !trackingTarget.valid && <option value={draft.accountId} disabled>{initializedAccounts.length ? (isEnglish ? "Select an account" : "请选择账号") : (isEnglish ? "No initialized accounts" : "暂无已初始化账号")}</option>}
             {initializedAccounts.map((account) => (
-              <option key={account.id} value={account.id}>{account.display_name || account.id}</option>
+              <option key={account.id} value={account.id}>{library && (isEnglish ? "Also apply to " : "同时应用到 ")}{account.display_name || account.id}</option>
             ))}
           </select>
           )}
@@ -263,7 +300,7 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
             <div className="mod-processing-section-heading">
               <div>
                 <h3>{isEnglish ? "Feature modules" : "功能模块"}</h3>
-                <p>{draft.installationOnly ? (isEnglish ? "Build and validate in this game directory, then copy the launch arguments." : "在所选游戏目录加工并校验，完成后复制启动参数。") : operationKind === "augment"
+                <p>{operationKind === "augment"
                   ? (isEnglish
                     ? "Installed modules remain intact. Choose only the additional capabilities you need."
                     : "目标 Mod 已有模块会完整保留，只需选择这次要增补的功能。")
@@ -366,7 +403,11 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
             <div className="mod-processing-section-heading">
               <div>
                 <h3>{isEnglish ? "Output" : "输出与应用"}</h3>
-                <p>{draft.installationOnly
+                <p>{filesOnly
+                  ? analysis.updating
+                    ? (isEnglish ? "Rebuild and verify the Mod before replacing the existing files." : "从原始来源重做，校验后替换同名成品。")
+                    : (isEnglish ? "Only the Mod files will be changed." : "仅处理 Mod 文件，账号启动参数保持不变。")
+                  : draft.installationOnly
                   ? (isEnglish ? "Process and validate in this game directory, then copy the launch arguments." : "在所选游戏目录加工并校验，完成后复制启动参数。")
                   : analysis.updating
                   ? (isEnglish ? "Rebuild from the original source and saved modules, then replace the same name after verification and apply it to the account." : "从原始来源与已保存模块重新生成，校验后替换同名成品并应用到账号。")
@@ -410,10 +451,17 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
                   {showNameError && <small>{outputNameError}</small>}
                 </label>
               )}
-              <dl className="mod-output-summary">
-                <div><dt>{isEnglish ? "Source" : "来源"}</dt><dd>{isAugment ? targetModName : sourceName || (isEnglish ? "Original game" : "原版游戏")}</dd></div>
-                <div><dt>{isEnglish ? "Output" : "输出"}</dt><dd>{(isAugment ? targetModName : outputName.trim()) || (isEnglish ? "Enter a new name" : "请填写新名称")}</dd></div>
-                <div><dt>{isEnglish ? "Applies to" : "应用位置"}</dt><dd>{draft.installationOnly ? (isEnglish ? "Game directory" : "游戏目录") : trackingTarget.valid ? trackingTarget.account.display_name || trackingTarget.account.id : "—"}</dd></div>
+              <dl className="mod-output-summary" id={targetSummaryId}>
+                <div><dt>{isEnglish ? "Source" : "来源"}</dt><dd>{sourceMod}</dd></div>
+                <div><dt>{isEnglish ? "Output" : "输出"}</dt><dd>{outputMod}</dd></div>
+                <div><dt>{isEnglish ? "Applies to" : "应用范围"}</dt><dd>{filesOnly
+                  ? (isEnglish ? "Mod files only" : "仅 Mod 文件")
+                  : draft.installationOnly ? (isEnglish ? "Game directory" : "游戏目录") : accountName}</dd></div>
+                {!!assignedIds?.length && <div><dt>{isEnglish ? "Current users" : "当前使用账号"}</dt>
+                  <dd>{assignedIds.map(id => workflow.accounts.find(account => account.id === id)?.display_name || id).join(isEnglish ? ", " : "、")}</dd>
+                </div>}
+                {library && !draft.installationOnly && trackingTarget.valid && inspectionState &&
+                  <div><dt>{isEnglish ? "Account Mod" : "账号使用的 Mod"}</dt><dd>{changesAccount ? `${currentMod} → ${outputMod}` : currentMod}</dd></div>}
               </dl>
               {preparing && prepareProgress && (
                 <div className="mod-processing-progress" aria-live="polite">
@@ -439,20 +487,11 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
                   size="md"
                   loading={preparing}
                   disabled={preparing || (!workflow.prepared && (!workflow.processorReady || !!blockedReason || (!!analysis.selection.includeJcyInventory && !inventory && !inheritedFeatureGroups.includes("jcy_inventory"))))}
-                  aria-describedby={blockedReason && workflow.processorReady && !workflow.prepared ? blockedReasonId : undefined}
+                  aria-describedby={blockedReason && workflow.processorReady && !workflow.prepared ? blockedReasonId : library ? targetSummaryId : undefined}
                   onClick={() => void actions.prepare()}
                 >
                   <PackageOpen size={14} />
-                  {preparing
-                    ? (isEnglish ? "Processing…" : "正在加工…")
-                    : workflow.prepared ? (isEnglish ? "Retry application" : "重试应用")
-                    : workflow.processorReady === null ? (isEnglish ? "Checking processor…" : "正在读取加工器…")
-                    : !workflow.processorReady ? (isEnglish ? "Repair Hub installation" : "请修复 Hub 安装")
-                    : isAddingFeatures
-                      ? (isEnglish ? "Add selected modules" : "增补所选模块")
-                      : isAugment
-                        ? (isEnglish ? "Verify and update" : "校验并更新")
-                        : (isEnglish ? "Process and apply" : "开始加工并应用")}
+                  {actionLabel()}
                 </Button>
               </div>
               {workflow.preparationTask.cancelError && <p className="mod-catalog-error" role="alert">{workflow.preparationTask.cancelError}</p>}

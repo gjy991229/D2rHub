@@ -29,6 +29,7 @@ export function useAccountSettingsController({
   const [gameSettingsLoadError, setGameSettingsLoadError] = useState<string | null>(null);
   const [gameSettingsChanged, setGameSettingsChanged] = useState(false);
   const [gameSettingsSaving, setGameSettingsSaving] = useState(false);
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
   const [gameSettingsTab, setGameSettingsTab] = useState<GameSettingsTab>("launch");
   const [accountNicknameDraft, setAccountNicknameDraft] = useState("");
   const [accountWinXDraft, setAccountWinXDraft] = useState<number | null>(null);
@@ -96,7 +97,7 @@ export function useAccountSettingsController({
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     void listenEvent<{ accountId: string }>("account-settings-updated", (event) => {
-      if (event.payload.accountId === selectedAccountId && !gameSettingsSaving && !gameSettingsChanged) {
+      if (event.payload.accountId === selectedAccountId && !gameSettingsSaving && !gameSettingsChanged && !snapshotBusy) {
         void loadGameSettings(selectedAccountId);
       }
     }).then((stopListening) => {
@@ -107,7 +108,7 @@ export function useAccountSettingsController({
       cancelled = true;
       unlisten?.();
     };
-  }, [gameSettingsChanged, gameSettingsSaving, loadGameSettings, selectedAccountId]);
+  }, [gameSettingsChanged, gameSettingsSaving, loadGameSettings, selectedAccountId, snapshotBusy]);
 
   const updateGameSetting = (key: string, value: unknown) => {
     if (gameSettingsLoadError) return;
@@ -166,36 +167,49 @@ export function useAccountSettingsController({
   };
 
   const snapshotSystemSettings = async () => {
-    if (!selectedAccountId) return;
+    if (!selectedAccountId || gameSettingsSaving || snapshotBusy) return;
+    setSnapshotBusy(true);
     try {
       const settings = await invokeCommand<SettingsMap>("snapshot_system_settings_to_account", {
         accountId: selectedAccountId,
       });
-      savedSettingsRef.current = settings;
-      latestSettingsRef.current = settings;
-      setGameSettings(settings);
-      setGameSettingsLoadError(null);
-      setGameSettingsChanged(false);
+      if (selectedIdRef.current === selectedAccountId) {
+        ++gameSettingsRequestRef.current;
+        savedSettingsRef.current = settings;
+        latestSettingsRef.current = settings;
+        setGameSettings(settings);
+        setGameSettingsLoading(false);
+        setGameSettingsLoadError(null);
+        setGameSettingsChanged(false);
+      }
       await loadAccounts();
-      await emitEvent("account-settings-updated", { accountId: selectedAccountId });
+      await emitEvent("account-settings-updated", { accountId: selectedAccountId })
+        .catch(error => console.warn("Snapshot saved; notification failed", error));
       showToast("success", "已快照系统配置到当前账号");
     } catch (error) {
       showToast("error", `快照系统配置失败: ${error}`);
+    } finally {
+      setSnapshotBusy(false);
     }
   };
 
   const toggleCustomizedSettings = async (accountId: string, customized: boolean) => {
+    if (gameSettingsSaving || snapshotBusy) return;
+    setSnapshotBusy(true);
     try {
-      if (customized) {
-        await invokeCommand("snapshot_system_settings_to_account", { accountId });
-      } else {
-        await invokeCommand("set_settings_customized", { accountId, customized: false });
-      }
+      const pendingEdits = accountId === selectedAccountId && gameSettingsChanged;
+      // Always patch the private snapshot: before disabling it, or after restoring it.
+      if (pendingEdits && !customized && !(await saveAccount(true))) return;
+      await invokeCommand("set_settings_customized", { accountId, customized });
       await loadAccounts();
-      if (accountId === selectedAccountId) await loadGameSettings(accountId);
-      await emitEvent("account-settings-updated", { accountId });
+      if (pendingEdits && customized && !(await saveAccount(true))) return;
+      if (accountId === selectedIdRef.current) await loadGameSettings(accountId);
+      await emitEvent("account-settings-updated", { accountId })
+        .catch(error => console.warn("Preference saved; notification failed", error));
     } catch (error) {
       showToast("error", `切换配置模式失败: ${error}`);
+    } finally {
+      setSnapshotBusy(false);
     }
   };
 
@@ -226,6 +240,7 @@ export function useAccountSettingsController({
     gameSettingsLoading,
     gameSettingsLoadError,
     gameSettingsSaving,
+    snapshotBusy,
     gameSettingsTab,
     setGameSettingsTab,
     loadGameSettings,

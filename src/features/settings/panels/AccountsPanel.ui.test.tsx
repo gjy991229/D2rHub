@@ -1,5 +1,5 @@
 import type { ComponentProps } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AccountMeta, GlobalConfig } from "../../../store/types";
 import { useGlobalConfig } from "../../../store/globalConfig";
@@ -32,6 +32,19 @@ it("keeps account metadata usable while explaining unavailable game settings", (
   expect((fps.closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
   expect(callbacks.loadGameSettings).toHaveBeenCalledExactlyOnceWith("one");
+});
+
+it("identifies the target and requires confirmation before replacing private settings", async () => {
+  const callbacks = props();
+  render(<AccountsPanel {...callbacks} />);
+  fireEvent.click(screen.getByRole("button", { name: "导入系统配置" }));
+  expect(screen.getByRole("dialog").textContent).toContain("Main");
+  expect(callbacks.snapshotSystemSettings).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(callbacks.snapshotSystemSettings).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "导入系统配置" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "导入并覆盖" })); });
+  expect(callbacks.snapshotSystemSettings).toHaveBeenCalledOnce();
 });
 
 

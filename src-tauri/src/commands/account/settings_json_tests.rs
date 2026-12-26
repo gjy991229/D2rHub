@@ -31,6 +31,47 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 #[test]
+fn account_listing_distinguishes_empty_partial_and_unreadable_directories() {
+    use super::{AccountCatalog, AccountManagerCatalog};
+
+    let fresh = GlobalConfig {
+        accounts_dir: String::new(),
+        first_run_complete: false,
+        ..GlobalConfig::default()
+    };
+    assert!(AccountManagerCatalog::new(&fresh)
+        .list()
+        .unwrap()
+        .accounts
+        .is_empty());
+
+    let accounts = temp_dir("account_listing");
+    let config = GlobalConfig {
+        accounts_dir: accounts.to_string_lossy().into_owned(),
+        first_run_complete: true,
+        ..GlobalConfig::default()
+    };
+    let catalog = AccountManagerCatalog::new(&config);
+    let empty = catalog.list().unwrap();
+    assert!(empty.accounts.is_empty());
+    assert_eq!(empty.skipped, 0);
+
+    std::fs::create_dir(accounts.join("acount1")).unwrap();
+    std::fs::write(accounts.join("acount1/account.json"), b"{").unwrap();
+    assert!(catalog.list().is_err());
+
+    std::fs::create_dir(accounts.join("acount2")).unwrap();
+    AccountManager::save_meta(&config.accounts_dir, &AccountMeta::new("acount2")).unwrap();
+    let partial = catalog.list().unwrap();
+    assert_eq!(partial.accounts.len(), 1);
+    assert_eq!(partial.accounts[0].id, "acount2");
+    assert_eq!(partial.skipped, 1);
+
+    std::fs::remove_dir_all(accounts).unwrap();
+    assert!(catalog.list().is_err());
+}
+
+#[test]
 fn account_query_retains_owned_battle_net_process_from_another_installation() {
     use crate::application::multi_instance::AccountRuntimePort;
     use std::sync::{

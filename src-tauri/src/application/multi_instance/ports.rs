@@ -10,15 +10,15 @@ use crate::error::AppError;
 use super::instances::RunningInstance;
 use super::{AccountInitializationKind, CancellationTicket};
 
-pub trait AccountCatalog: Send + Sync {
-    fn list_account_ids(&self) -> Result<Vec<String>, AppError>;
+#[derive(Debug, serde::Serialize)]
+pub struct AccountListing {
+    pub accounts: Vec<AccountMeta>,
+    /// Entries that could not be read. Never send paths or raw account files to the UI.
+    pub skipped: usize,
+}
 
-    fn list(&self) -> Result<Vec<AccountMeta>, AppError> {
-        self.list_account_ids()?
-            .into_iter()
-            .map(|account_id| self.get(&account_id))
-            .collect()
-    }
+pub trait AccountCatalog: Send + Sync {
+    fn list(&self) -> Result<AccountListing, AppError>;
 
     fn get(&self, account_id: &str) -> Result<AccountMeta, AppError> {
         Err(AppError::AccountNotFound(account_id.to_string()))
@@ -37,7 +37,8 @@ pub trait AccountRepository: Send + Sync {
 /// Persistence checks required before an account may opt into its private
 /// `Settings.json` snapshot.
 pub trait AccountSettingsPreferenceRepository: AccountRepository {
-    fn ensure_complete_snapshot(&self, account_id: &str) -> Result<(), AppError>;
+    /// Only a missing file returns false. An unreadable or invalid file is an error.
+    fn has_complete_snapshot(&self, account_id: &str) -> Result<bool, AppError>;
 }
 
 pub type GameSettings = HashMap<String, Value>;
