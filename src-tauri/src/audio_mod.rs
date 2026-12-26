@@ -46,6 +46,7 @@ pub struct InstalledMod {
     pub audio_ready: bool,
     pub update_required: bool,
     pub source_eligible: bool,
+    pub source_only: bool,
     pub requires_unpack: bool,
     pub unpack_recovery_required: bool,
     pub feature_groups: Vec<String>,
@@ -120,13 +121,23 @@ pub(crate) fn installed_mods(mods_directory: &Path) -> Vec<InstalledMod> {
     validation::installed_mods(mods_directory)
 }
 
+pub(crate) use validation::is_source_only_backup;
+
+pub(crate) fn backup_original_name(name: &str) -> Option<&str> {
+    const MARKER: &str = "_backup_";
+    let (original, suffix) = name.split_at_checked(name.len().checked_sub(MARKER.len() + 32)?)?;
+    let (marker, id) = suffix.split_at_checked(MARKER.len())?;
+    if !marker.eq_ignore_ascii_case(MARKER) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    arguments::generated_audio_mod_name(original)
+        .ok()
+        .filter(|s| *s == original)
+}
+
 pub(crate) fn settings_source(mods: &Path, name: &str) -> Result<Option<String>, String> {
     let root = mods.join(name);
-    let Some(path) = ["d2rhub-mod-manifest.json", "audio-telemetry-manifest.json"]
-        .iter()
-        .map(|file| root.join(file))
-        .find(|path| path.exists())
-    else {
+    let Some(path) = validation::processing_manifest_path(&root) else {
         return Ok(None);
     };
     // Source inheritance does not depend on whether an installed feature recipe
@@ -139,15 +150,16 @@ pub(crate) fn settings_source(mods: &Path, name: &str) -> Result<Option<String>,
         || manifest["mod_name"] != name
         || manifest["protocol_version"] != PROTOCOL_VERSION
     {
+        if validation::legacy_update_without_settings(&manifest, mods, name) {
+            return Ok(None);
+        }
         return Err("无法验证加工 Mod 的来源凭证".into());
     }
-    if manifest["build_mode"] != "augment" || manifest["source_mod_copied"] != true {
+    let (mode, source) = validation::build_source(&manifest, mods, name)?;
+    if mode.as_deref() != Some("augment") || manifest["source_mod_copied"] != true {
         return Ok(None);
     }
-    let source = manifest["source_mod_name"]
-        .as_str()
-        .ok_or("加工凭证缺少来源 Mod")?;
-    Ok(Some(arguments::plain_mod_name(source)?.to_string()))
+    Ok(source)
 }
 
 pub(crate) fn set_auto_exit_on_death_enabled(
@@ -158,9 +170,32 @@ pub(crate) fn set_auto_exit_on_death_enabled(
     modification::set_auto_exit_on_death_enabled(mods_directory, mod_name, enabled)
 }
 
-pub(crate) fn recover_audio_mod_replacements(mods_directory: &Path) -> Result<(), String> {
-    source_replace::recover(mods_directory)?;
-    replacement::recover_audio_mod_replacements(mods_directory)
+#[cfg(test)]
+fn recover_audio_mod_replacements(mods_directory: &Path) -> Result<(), String> {
+    recover_replacements_with_guard(mods_directory, |_| Ok(()))
+}
+
+fn recover_replacements_with_guard(
+    mods_directory: &Path,
+    check_idle: impl Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if !filesystem::path_exists_no_follow(mods_directory)? {
+        return Ok(());
+    }
+    source_replace::recover_with_guard(mods_directory, &check_idle)?;
+    replacement::recover_with_guard(mods_directory, &check_idle)
+}
+
+/// The caller holds the Mod mutation lease. Check process ownership only
+/// for journaled names, before recovery can move or remove any directories.
+pub(crate) fn recover_idle_replacements(
+    state: &SharedState,
+    config: &GlobalConfig,
+    game: &Path,
+) -> Result<(), String> {
+    recover_replacements_with_guard(&game.join("mods"), |name| {
+        ensure_audio_mod_not_in_use(state, config, game, name)
+    })
 }
 
 fn configured_account(
@@ -653,7 +688,7 @@ async fn prepare_audio_mod_task(
             source_mod_name,
             replace_source,
             include_audio_telemetry,
-            _include_scene_audio: include_scene_audio,
+            include_scene_audio,
             include_room_tools,
             room_tools_default_hell,
             include_esc_next_game,
@@ -688,7 +723,7 @@ struct PrepareAudioModRequest {
     source_mod_name: Option<String>,
     replace_source: Option<bool>,
     include_audio_telemetry: Option<bool>,
-    _include_scene_audio: Option<bool>,
+    include_scene_audio: Option<bool>,
     include_room_tools: Option<bool>,
     room_tools_default_hell: Option<bool>,
     include_esc_next_game: Option<bool>,
@@ -713,7 +748,7 @@ async fn prepare_audio_mod_impl(
         source_mod_name,
         replace_source,
         include_audio_telemetry,
-        _include_scene_audio: _,
+        include_scene_audio,
         include_room_tools,
         room_tools_default_hell,
         include_esc_next_game,
@@ -736,13 +771,16 @@ async fn prepare_audio_mod_impl(
     let processor = crate::bundled_processor::resolve_processor(&app).await?;
     std::fs::create_dir_all(&mods_directory)
         .map_err(|error| format!("创建 mods 目录失败: {error}"))?;
-    recover_audio_mod_replacements(&mods_directory)?;
+    recover_idle_replacements(&shared_state, &config, &game_directory)?;
 
     let mod_name = generated_audio_mod_name(&mod_name)?.to_string();
     let replace_source = replace_source.unwrap_or(false);
     let transaction = uuid::Uuid::new_v4().simple().to_string();
     let backup_name = source_replace::backup_name(&mod_name, &transaction);
     if replace_source {
+        if is_source_only_backup(&mods_directory, &mod_name) {
+            return Err("原始备份仅可作为加工来源，请另选输出名称".into());
+        }
         if source_mod_name.as_deref() != Some(mod_name.as_str()) {
             return Err("同名加工必须选择与输出名称相同的源 Mod".into());
         }
@@ -792,6 +830,8 @@ async fn prepare_audio_mod_impl(
         1,
         "正在开始准备…",
     );
+    let audio_options =
+        rebuild::prepare_audio_options(source_directory.as_deref(), include_scene_audio)?;
     let report = run_audio_mod_generator(
         &app,
         &shared_state,
@@ -805,10 +845,7 @@ async fn prepare_audio_mod_impl(
             source_directory: source_directory.as_deref(),
             requested_features,
             progress_ceiling: 100,
-            audio_options: Some(&rebuild::AudioOptions {
-                areas: "all".into(),
-                ..Default::default()
-            }),
+            audio_options: Some(&audio_options),
         },
     )
     .await?;
@@ -1145,7 +1182,7 @@ async fn upgrade_audio_mod_impl(
     let progress_id = mod_task_subject(&account_id, edition.as_deref());
     let mods_directory = game_directory.join("mods");
     let processor = crate::bundled_processor::resolve_processor(&app).await?;
-    recover_audio_mod_replacements(&mods_directory)?;
+    recover_idle_replacements(&shared_state, &config, &game_directory)?;
     let current = if let Some(requested_mod_name) = requested_mod_name.as_deref() {
         let requested_arguments = arguments_with_audio_mod("", requested_mod_name)?;
         compatibility(&mods_directory, &requested_arguments)
@@ -1156,8 +1193,6 @@ async fn upgrade_audio_mod_impl(
         .mod_name
         .as_deref()
         .ok_or_else(|| "当前账号没有配置识别 Mod".to_string())?;
-    // Default to the recorded original, allowing an explicit replacement when it moved.
-    let source_mod_name = source_mod_name.or_else(|| current.source_mod_name.clone());
     let mut explicitly_requested = RequestedFeatureGroups::with_navigation(
         include_audio_telemetry,
         include_room_tools,
@@ -1234,7 +1269,11 @@ async fn upgrade_audio_mod_impl(
     }
     ensure_audio_mod_not_in_use(&shared_state, &config, &game_directory, mod_name)?;
     let source_directory = if rebuilding {
-        if current.build_mode.as_deref() == Some("augment") && source_mod_name.is_none() {
+        // Compatibility can be unavailable for historical protocols or a
+        // missing -txt flag. Read the original from the validated manifest.
+        let (mode, original) = validation::build_source(&document, &mods_directory, mod_name)?;
+        let source_mod_name = source_mod_name.or(original);
+        if mode.as_deref() == Some("augment") && source_mod_name.is_none() {
             return Err("重做需要当时未经加工的源 Mod，请重新指定来源".into());
         }
         let source = resolve_source_directory(&mods_directory, mod_name, source_mod_name)?.1;
@@ -1287,10 +1326,9 @@ async fn upgrade_audio_mod_impl(
         &required_existing_groups,
     )?;
     crate::hub_mod_settings::inherit_preferences(&old_directory, &generated.directory, mod_name)?;
-    if rebuilding
-        && document["feature_groups"]
-            .as_array()
-            .is_some_and(|groups| groups.iter().any(|g| g["id"] == "auto_exit_on_death"))
+    if document["feature_groups"]
+        .as_array()
+        .is_some_and(|groups| groups.iter().any(|g| g["id"] == "auto_exit_on_death"))
     {
         let enabled =
             validation::layouts::auto_exit_on_death_layout_enabled(&old_directory, mod_name)?;
@@ -1382,9 +1420,9 @@ pub fn apply_audio_mod_to_account(
     mod_name: String,
 ) -> Result<AudioModSetupState, String> {
     let _lease = state.mod_mutations().try_acquire()?;
-    let (_config, account, context) = configured_account(state.inner(), &account_id)?;
+    let (config, account, context) = configured_account(state.inner(), &account_id)?;
     let mods_directory = context.installation.game_directory.join("mods");
-    recover_audio_mod_replacements(&mods_directory)?;
+    recover_idle_replacements(state.inner(), &config, &context.installation.game_directory)?;
     validate_audio_mod(&mods_directory, &mod_name)?;
     let next_arguments = arguments_with_audio_mod(&account.mod_args, &mod_name)?;
     let mut mod_list = account.mod_list.clone();

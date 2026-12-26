@@ -69,7 +69,10 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
   const backLabel = draft.origin === "recognition" ? (isEnglish ? "Back to recognition" : "返回识别设置")
     : draft.origin === "room-automation" ? (isEnglish ? "Back to room automation" : "返回自动跟房")
       : (isEnglish ? "Back to Mod library" : "返回 Mod 管理");
-  const selectSourceMod = (source: string) => actions.changeRecipe({ kind: "create", source, name: outputName, replaceSource });
+  const selectSourceMod = (source: string) => actions.changeRecipe({
+    kind: "create", source, name: draft.recipe.kind === "create" ? draft.recipe.name : "",
+    replaceSource: replaceSource && !sourceMods.find(mod => mod.name === source)?.source_only,
+  });
   const selectProcessedMod = (modName: string) => actions.changeRecipe({ kind: "augment", modName });
   const selectNewMod = () => actions.changeRecipe({ kind: "create", source: null, name: "" });
   const setOutputName = (name: string) => { if (draft.recipe.kind === "create") actions.changeRecipe({ ...draft.recipe, name }); };
@@ -248,7 +251,7 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
                       onChange={(event) => selectSourceMod(event.target.value)}
                     >
                       <option value="" disabled>{isEnglish ? "Select a Mod" : "请选择 Mod"}</option>
-                      {sourceMods.map((mod) => <option key={mod.name} value={mod.name}>{mod.name}</option>)}
+                      {sourceMods.map((mod) => <option key={mod.name} value={mod.name}>{mod.name}{mod.source_only && (isEnglish ? " (backup, source only)" : "（备份，仅作来源）")}</option>)}
                     </select>
                   </label>
                 )}
@@ -375,7 +378,7 @@ export function ModProcessingPanel({ workflow }: { workflow: ModWorkflowControll
             <div className="mod-section-body">
               {operationKind === "create" && sourceMode === "existing" && <>
                 <div className="mod-processing-source-options" role="radiogroup" aria-label={isEnglish ? "Output method" : "输出方式"} onKeyDown={navigateChoices}>
-                  {[false, true].map(replace => <button key={String(replace)} type="button" role="radio" aria-checked={replaceSource === replace} tabIndex={replaceSource === replace ? 0 : -1} className="mod-source-choice" disabled={preparing}
+                  {[false, true].map(replace => <button key={String(replace)} type="button" role="radio" aria-checked={replaceSource === replace} tabIndex={replaceSource === replace || (!replace && analysis.selected?.source_only) ? 0 : -1} className="mod-source-choice" disabled={preparing || (replace && analysis.selected?.source_only)}
                     onClick={() => { if (draft.recipe.kind === "create") actions.changeRecipe({ ...draft.recipe, replaceSource: replace }); }}>
                     <strong>{replace ? (isEnglish ? "Keep source name" : "沿用源名称") : (isEnglish ? "Create a new copy" : "生成新副本")}</strong>
                     <span>{replace ? (isEnglish ? "Keep the original folder as a backup" : "原文件夹改名备份") : (isEnglish ? "Choose a new name; keep the source" : "自定义名称，保留源 Mod")}</span>

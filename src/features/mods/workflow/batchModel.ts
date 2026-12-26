@@ -40,6 +40,8 @@ export function batchPlan(mods: InstalledAudioMod[], selected: string[], mode: B
     } : {
       roomToolsDefaultHell,
       includeAudioTelemetry: features.includeAudioTelemetry || groups.includes("audio_telemetry") || (!!mod?.update_required && !groups.length),
+      ...((mode === "create" || mode === "replace-source") && groups.includes("audio_telemetry")
+        ? { includeSceneAudio: mod?.scene_audio_enabled } : {}),
       includeRoomTools: features.includeRoomTools || groups.includes("in_game_room_tools"),
       navMode: features.navMode ?? priorNav,
       includeJcyInventory: features.includeJcyInventory || groups.includes(JCY_INVENTORY_FEATURE_ID),
@@ -50,6 +52,7 @@ export function batchPlan(mods: InstalledAudioMod[], selected: string[], mode: B
       includeAutoExitOnDeath: features.includeAutoExitOnDeath || groups.includes("auto_exit_on_death"),
     };
     let message = !mod ? (en ? "Source no longer exists" : "来源已不存在")
+      : mod.source_only && mode !== "create" ? (en ? "Backups can only be used as sources" : "备份仅可用作加工来源")
       : switchingNav && (mode === "create" || mode === "replace-source") ? (en ? "Change navigation using augment or the original source" : "切换导航模式请使用增补或原始来源")
       : mod.requires_unpack ? (en ? "Unpack this MPQ first" : "请先解压 MPQ")
       : effectiveMode === "rebuild" && groups.some(id => !installedNavigation([id]) && !["hostile_auto_restart", JCY_INVENTORY_FEATURE_ID, "party_loot", "scene_shortcuts", "audio_telemetry", "in_game_room_tools", "esc_next_game", "auto_exit_on_death"].includes(id))

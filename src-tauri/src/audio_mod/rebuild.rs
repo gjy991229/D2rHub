@@ -22,6 +22,27 @@ impl Default for AudioOptions {
     }
 }
 
+pub(super) fn prepare_audio_options(
+    source: Option<&std::path::Path>,
+    include_scene_audio: Option<bool>,
+) -> Result<AudioOptions, String> {
+    let mut options =
+        if let Some(path) = source.and_then(super::validation::processing_manifest_path) {
+            let document = serde_json::from_slice(&crate::hub_mod_settings::read(&path)?)
+                .map_err(|error| format!("读取来源声纹设置失败：{error}"))?;
+            audio_options(&document)?
+        } else {
+            AudioOptions::default()
+        };
+    match include_scene_audio {
+        Some(false) => options.areas = "none".into(),
+        // The UI also sends true when inheriting a limited enabled range.
+        Some(true) if options.areas == "none" => options.areas = "all".into(),
+        _ => {}
+    }
+    Ok(options)
+}
+
 pub(super) fn recipe(
     document: &serde_json::Value,
     requested: RequestedFeatureGroups,
@@ -107,6 +128,50 @@ pub(super) fn audio_options(document: &serde_json::Value) -> Result<AudioOptions
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_copies_keep_the_source_audio_recipe_for_single_and_batch_requests() {
+        let dir = crate::audio_mod::TemporaryDirectory::create(
+            std::env::temp_dir().join(format!("hub-copy-audio-{}", uuid::Uuid::new_v4())),
+        )
+        .unwrap();
+        assert_eq!(
+            prepare_audio_options(None, Some(false)).unwrap().areas,
+            "none"
+        );
+        assert_eq!(
+            prepare_audio_options(Some(dir.path()), None).unwrap().areas,
+            "all"
+        );
+        let path = dir
+            .path()
+            .join(crate::audio_mod::validation::LEGACY_MANIFEST_FILE_NAME);
+        for (range, expected) in [
+            ("none", "none"),
+            ("all_areas", "all"),
+            ("countess_route", "countess"),
+        ] {
+            let doc = serde_json::json!({"feature_groups":[{
+                "id": "audio_telemetry", "recipe_version": 10,
+                "fingerprint": format!("audio-v10;protocol=7;areas={range};track=gems,runes;gain_mdb=-24000")
+            }]});
+            std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+            for choice in [None, Some(range != "none")] {
+                let options = prepare_audio_options(Some(dir.path()), choice).unwrap();
+                assert_eq!(
+                    (options.areas.as_str(), options.track.as_str(), options.gain),
+                    (expected, "gems,runes", -24.0)
+                );
+            }
+            let changed = prepare_audio_options(Some(dir.path()), Some(range == "none")).unwrap();
+            assert_eq!(changed.areas, if range == "none" { "all" } else { "none" });
+            assert_eq!(
+                (changed.track.as_str(), changed.gain),
+                ("gems,runes", -24.0)
+            );
+        }
+    }
+
     #[test]
     fn rebuild_does_not_downgrade_future_known_recipes() {
         let request = RequestedFeatureGroups::with_navigation(

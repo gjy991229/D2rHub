@@ -419,7 +419,7 @@ fn preflight_scheme_mod(meta: &AccountMeta, context: &LaunchContext) -> Result<(
     let mods_directory = context.installation.game_directory.join("mods");
     if crate::audio_mod::installed_mods(&mods_directory)
         .iter()
-        .any(|installed| installed.name.eq_ignore_ascii_case(&name))
+        .any(|installed| !installed.source_only && installed.name.eq_ignore_ascii_case(&name))
     {
         return Ok(());
     }
@@ -955,11 +955,18 @@ pub(crate) fn preflight_account_meta(
         }
     }
     if purpose == ContextPurpose::LaunchGame {
-        crate::mpq_mod::ensure_no_pending_conversion(
-            &context.installation.game_directory.join("mods"),
-            &meta.mod_args,
-        )
-        .map_err(AppError::ConfigReadError)?;
+        let mods = context.installation.game_directory.join("mods");
+        if let Some(name) =
+            crate::audio_mod::active_mod_name(&meta.mod_args).map_err(AppError::ConfigReadError)?
+        {
+            if crate::audio_mod::is_source_only_backup(&mods, &name) {
+                return Err(AppError::ConfigReadError(format!(
+                    "Mod“{name}”是源文件备份，只能用于加工，请重新选择启动 Mod"
+                )));
+            }
+        }
+        crate::mpq_mod::ensure_no_pending_conversion(&mods, &meta.mod_args)
+            .map_err(AppError::ConfigReadError)?;
     }
     Ok(())
 }

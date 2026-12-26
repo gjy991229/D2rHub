@@ -84,6 +84,24 @@ fn unpack(
     Ok((stage, dir))
 }
 
+// Only newly prepared Map outputs must be free of the other modes' overlays.
+// A legacy installation remains usable while awaiting a manual update.
+pub(super) fn validate_map_output(dir: &Path, name: &str) -> Result<(), String> {
+    let root = dir.join(format!("{name}.mpq/data"));
+    for rel in [
+        "global/ui/layouts/d2rnavoverlayhd.json",
+        "hd/global/ui/panel/hud_02/navwatch_full.sprite",
+        "hd/global/ui/panel/hud_02/navwatch_full.lowend.sprite",
+        "hd/global/ui/automap/units.sprite",
+        "hd/global/ui/automap/units.lowend.sprite",
+    ] {
+        if root.join(rel).try_exists().map_err(|e| e.to_string())? {
+            return Err(format!("小地图模式仍有冲突资源 {rel}，请检查加工器"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate(
     dir: &Path,
     name: &str,
@@ -132,6 +150,20 @@ pub(super) fn validate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_map_output_rejects_overlay_assets_but_allows_custom_hud() {
+        let stage = TemporaryDirectory::create(
+            std::env::temp_dir().join(format!("nav-map-output-{}", uuid::Uuid::new_v4())),
+        )
+        .unwrap();
+        let dir = stage.path().join("Test");
+        let layouts = dir.join("Test.mpq/data/global/ui/layouts");
+        std::fs::create_dir_all(&layouts).unwrap();
+        std::fs::write(layouts.join("hudpanelhd.json"), b"custom hud").unwrap();
+        validate_map_output(&dir, "Test").unwrap();
+        std::fs::write(layouts.join("d2rnavoverlayhd.json"), b"old layer").unwrap();
+        assert!(validate_map_output(&dir, "Test").is_err());
+    }
     #[test]
     fn unpack_ignores_missing_or_unreadable_game_build() {
         use crate::application::task_runtime::{TaskRequest, TaskRuntime};
@@ -313,16 +345,36 @@ mod tests {
                 assert_eq!(report.feature_groups.len(), 9);
             }
             let data = stage.path().join("NavTest/NavTest.mpq/data");
-            let hud =
-                std::fs::read_to_string(data.join("global/ui/layouts/hudpanelhd.json")).unwrap();
-            assert_eq!(
-                hud.matches("NavWatchFullLayer").count(),
-                usize::from(mode != NavMode::Map)
-            );
-            assert_eq!(
-                downloads::digest(&data.join("hd/shaders/ps_ui_p.bin")).unwrap(),
-                downloads::digest(&dir.join("data/hd/shaders/ps_ui_p.bin")).unwrap()
-            );
+            for layout in ["hudpanelhd.json", "controller/hudpanelhd.json"] {
+                let path = data.join("global/ui/layouts").join(layout);
+                if mode == NavMode::Map && !path.exists() {
+                    continue;
+                }
+                let hud = std::fs::read_to_string(path).unwrap();
+                assert_eq!(
+                    hud.matches("NavWatchFullLayer").count(),
+                    usize::from(mode != NavMode::Map),
+                    "{source} {label} {layout}"
+                );
+            }
+            // Navigation consumes the packaged town tiles even when the
+            // source Mod has intentionally blanked environment resources.
+            for rel in [
+                "hd/shaders/cs_light_bin_c.bin",
+                "hd/shaders/cs_light_grid_c.bin",
+                "hd/shaders/ps_global_attenuation_p.bin",
+                "hd/shaders/vs_ui_v.bin",
+                "hd/shaders/ps_ui_p.bin",
+                "global/tiles/act2/town/ground.dt1",
+                "global/tiles/act3/docktown/ruinflr.dt1",
+                "global/tiles/act4/mesa/floor.dt1",
+            ] {
+                assert_eq!(
+                    downloads::digest(&data.join(rel)).unwrap(),
+                    downloads::digest(&dir.join("data").join(rel)).unwrap(),
+                    "{source} {label} {rel}"
+                );
+            }
             eprintln!("{source} {label} OK");
         }
     }

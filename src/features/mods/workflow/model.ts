@@ -52,6 +52,8 @@ export function describeModDraft(draft: ModProcessingDraft, state: AudioModSetup
       : !state || state.account_id !== draft.accountId ? (en ? "Inspect the target account before processing" : "请先检查目标账号的 Mod") : "";
   const blockedReason = draft.recipe.kind === "create" && draft.recipe.replaceSource && !draft.recipe.source
     ? (en ? "Same-name processing requires an existing source Mod" : "同名加工需要选择已有源 Mod")
+    : selected?.source_only && (draft.recipe.kind === "augment" || draft.recipe.replaceSource)
+      ? (en ? "Backups can only be used as sources. Choose a new output name." : "备份仅可用作加工来源，请选择新副本并指定名称。")
     : !augment && switchingNav ? (en ? "Change the navigation mode by rebuilding the processed Mod or choosing its original source." : "切换导航模式请增补已加工 Mod，或选择未经加工的原始来源。")
     : targetReason ? targetReason
     : selected?.requires_unpack ? (en ? "Unpack this MPQ in the Mod library before processing" : "请先在 Mod 库点击解压，完成后再加工")

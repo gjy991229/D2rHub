@@ -131,6 +131,15 @@ struct ScannedMod {
     issue: Option<String>,
 }
 
+fn references_backup(config: &GlobalConfig, edition: &str, arguments: &str) -> bool {
+    let Ok(Some(name)) = active_mod_name(arguments) else {
+        return false;
+    };
+    crate::audio_mod::backup_original_name(&name).is_some()
+        && crate::lightweight_mod::installation_root(config, edition)
+            .is_ok_and(|game| crate::audio_mod::is_source_only_backup(&game.join("mods"), &name))
+}
+
 fn scan_installations(config: &GlobalConfig) -> Vec<ScannedMod> {
     let mut scanned = Vec::new();
     for edition in ["CN", "Global", "Steam"] {
@@ -142,6 +151,9 @@ fn scan_installations(config: &GlobalConfig) -> Vec<ScannedMod> {
             continue;
         }
         for installed in installed_mods(&mods) {
+            if installed.source_only {
+                continue;
+            }
             let light = if !installed.requires_unpack
                 && installed.feature_groups.is_empty()
                 && !installed.update_required
@@ -345,7 +357,9 @@ fn merge_legacy_entries(
         .collect::<HashSet<_>>();
     let mut changed = false;
     for (edition, arguments) in legacy_arguments(config) {
-        if known.insert((edition.clone(), arguments.clone())) {
+        if !references_backup(config, &edition, &arguments)
+            && known.insert((edition.clone(), arguments.clone()))
+        {
             payload.custom_entries.push(CustomModEntry {
                 id: format!("custom:{}", uuid::Uuid::new_v4().simple()),
                 edition,
@@ -463,7 +477,11 @@ fn build_pool(
             }
         })
         .collect::<Vec<_>>();
-    capsules.extend(payload.custom_entries.iter().map(|entry| {
+    capsules.extend(payload.custom_entries.iter().filter_map(|entry| {
+        // Existing custom presets can still point at backups from earlier Hub versions.
+        if references_backup(config, &entry.edition, &entry.launch_arguments) {
+            return None;
+        }
         let (
             feature_groups,
             source_mod_name,
@@ -480,7 +498,7 @@ fn build_pool(
                     m.edition == entry.edition && m.installed.name.eq_ignore_ascii_case(&name)
                 })
             });
-        ModCapsule {
+        Some(ModCapsule {
             nav_version: linked.and_then(|m| m.installed.nav_version.clone()),
             nav_latest: linked.and_then(|m| {
                 m.installed
@@ -507,7 +525,7 @@ fn build_pool(
             ready: !linked.is_some_and(|m| m.installed.unpack_recovery_required),
             deletable: true,
             assigned_account_ids: Vec::new(),
-        }
+        })
     }));
     capsules.sort_by(|left, right| {
         left.edition
@@ -768,6 +786,9 @@ pub fn add_mod_capsule(
         load_payload_with_recovery(state.inner(), &app, &config, &scanned)?;
     let config = state.configuration().snapshot().unwrap_or(config);
     let pool = build_pool(&config, generation, &payload, &scanned);
+    if references_backup(&config, &edition, &launch_arguments) {
+        return Err("源 Mod 备份只能用于加工，不能作为启动预设".into());
+    }
     if pool
         .capsules
         .iter()
@@ -807,6 +828,9 @@ pub fn update_mod_capsule(
         .find(|capsule| capsule.id == capsule_id)
         .cloned()
         .ok_or_else(|| "要编辑的 Mod 胶囊已不存在".to_string())?;
+    if references_backup(&config, &current.edition, &launch_arguments) {
+        return Err("源 Mod 备份只能用于加工，不能作为启动预设".into());
+    }
     if pool.capsules.iter().any(|capsule| {
         capsule.id != current.id
             && capsule.edition == current.edition
@@ -1348,11 +1372,50 @@ mod tests {
     }
 
     #[test]
+    fn same_name_backups_are_available_only_as_processing_sources() {
+        let fixture = CatalogFixture::new();
+        let name = format!("Sample_backup_{}", "a".repeat(32));
+        let mods = fixture.root.join("cn-game/mods");
+        std::fs::create_dir_all(mods.join(&name).join("Sample.mpq")).unwrap();
+        std::fs::create_dir_all(mods.join("Sample/Sample.mpq")).unwrap();
+        let other = fixture.root.join("global-game/mods").join(&name);
+        std::fs::create_dir_all(other.join(format!("{name}.mpq"))).unwrap();
+        let source = installed_mods(&mods)
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .unwrap();
+        assert!(source.source_only && source.source_eligible);
+        let arguments = format!("-mod {name} -txt");
+        fixture.account("acount1", Some("CN"), &arguments);
+        let scanned = scan_installations(&fixture.config);
+        let mut payload = ModCatalogPayload::default();
+        assert!(!merge_legacy_entries(
+            &fixture.config,
+            &scanned,
+            &mut payload
+        ));
+        payload.custom_entries.push(CustomModEntry {
+            id: "custom:backup".into(),
+            edition: "CN".into(),
+            launch_arguments: arguments,
+        });
+        let pool = build_pool(&fixture.config, 1, &payload, &scanned);
+        assert!(pool.capsules.iter().all(|capsule| {
+            capsule.edition != "CN" || (capsule.name == "Sample" && capsule.ready)
+        }));
+        assert!(pool.capsules.iter().any(|capsule| {
+            capsule.edition == "Global" && capsule.name == name && capsule.ready
+        }));
+        assert!(pool.accounts[0].selected_capsule_id.is_none());
+    }
+
+    #[test]
     fn legacy_arguments_become_custom_only_when_they_do_not_match_a_scan_preset() {
         let scanned = ScannedMod {
             id: scanned_capsule_id("CN", "Sample"),
             edition: "CN".to_string(),
             installed: InstalledMod {
+                source_only: false,
                 nav_version: None,
                 requires_unpack: false,
                 unpack_recovery_required: false,

@@ -12,6 +12,26 @@ const features = { includeAudioTelemetry: false, includeRoomTools: true, include
 beforeEach(() => { vi.mocked(invokeCommand).mockReset(); vi.mocked(listenEvent).mockReset().mockResolvedValue(() => {}); });
 
 describe("batch processing", () => {
+  it("uses backups as inputs for new copies and rebuilds, never as outputs", () => {
+    const backup = { ...plain("Source_backup_0123456789abcdef0123456789abcdef"), source_only: true };
+    const output = { ...plain("Source"), source_mod_name: backup.name, feature_groups: ["in_game_room_tools"] };
+    const mods = [backup, output];
+    expect(batchPlan(mods, [backup.name], "create", features, {}, false)[0].state).toBe("pending");
+    expect(batchPlan(mods, [backup.name], "replace-source", features, {}, false)[0].message).toContain("备份");
+    expect(batchPlan(mods, [output.name], "rebuild", features, {}, false)[0])
+      .toMatchObject({ state: "pending", sourceModName: backup.name });
+  });
+
+  it.each([true, false])("keeps a source's scene audio option only for prepare operations (%s)", enabled => {
+    const mod = { ...plain("Audio"), feature_groups: ["audio_telemetry"], scene_audio_enabled: enabled };
+    for (const mode of ["create", "replace-source", "augment", "rebuild"] as const) {
+      const row = batchPlan([mod], [mod.name], mode, features, {}, false)[0];
+      expect(row.state).toBe("pending");
+      if (mode === "create" || mode === "replace-source") expect(row.features.includeSceneAudio).toBe(enabled);
+      else expect(row.features).not.toHaveProperty("includeSceneAudio");
+    }
+  });
+
   it("applies room processing choices and preserves them during rebuilds", () => {
     const tools = { ...plain("Tools"), feature_groups: ["in_game_room_tools"], room_tools_default_hell: false };
     const rebuild = batchPlan([tools], ["Tools"], "rebuild", features, {}, false)[0];

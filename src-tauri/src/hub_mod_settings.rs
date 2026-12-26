@@ -134,9 +134,12 @@ pub(crate) fn identity(mods: &Path, name: &str) -> Result<Option<Identity>, Stri
         if root.join(ORIGIN).exists() {
             let origin: Identity =
                 serde_json::from_slice(&read(&root.join(ORIGIN))?).map_err(|e| e.to_string())?;
+            // Same-name processing changes the physical source folder, while
+            // the verified product and its settings profile keep their names.
+            let base = crate::audio_mod::backup_original_name(&source).unwrap_or(&source);
             if origin.schema != 1
                 || origin.mod_name != name
-                || origin.base_mod != source
+                || origin.base_mod != base
                 || profile(&origin.base_mod) != Some(origin.profile.as_str())
                 || (origin.profile == "min" && origin.waypoints)
             {
@@ -167,7 +170,22 @@ pub(crate) fn identity(mods: &Path, name: &str) -> Result<Option<Identity>, Stri
             profile: base.profile,
         }));
     }
-    let Some(base) = crate::lightweight_mod::inspect(&root, name)? else {
+    // A vanilla or historical processed Mod can be rebuilt without product
+    // settings. Never fall back to treating it as an installed base product.
+    if root.join(ORIGIN).try_exists().map_err(|e| e.to_string())? {
+        return Err("Hub 来源记录与加工凭证不一致".into());
+    }
+    if ["d2rhub-mod-manifest.json", "audio-telemetry-manifest.json"]
+        .iter()
+        .any(|file| root.join(file).is_file())
+    {
+        return Ok(None);
+    }
+    base_identity(&root, name)
+}
+
+fn base_identity(root: &Path, name: &str) -> Result<Option<Identity>, String> {
+    let Some(base) = crate::lightweight_mod::inspect(root, name)? else {
         return Ok(None);
     };
     if profile(name) != Some(base.profile.as_str()) {
@@ -193,7 +211,13 @@ pub(crate) fn inherit(source: Option<&Path>, output: &Path, name: &str) -> Resul
     let Some(source_name) = source.file_name().and_then(|n| n.to_str()) else {
         return Ok(());
     };
-    if let Ok(Some(mut origin)) = identity(parent, source_name) {
+    let verified = match crate::audio_mod::backup_original_name(source_name) {
+        Some(original) if crate::audio_mod::is_source_only_backup(parent, source_name) => {
+            base_identity(source, original)
+        }
+        _ => identity(parent, source_name),
+    };
+    if let Ok(Some(mut origin)) = verified {
         origin.mod_name = name.into();
         crate::downloads::save_json(&output.join(ORIGIN), &origin)?;
     }
@@ -605,6 +629,56 @@ mod tests {
         assert!(save(&other, "Other", "93855", "anything").is_err());
         assert!(safe_root(&s.0, "../LiteHub").is_err());
     }
+
+    #[test]
+    fn same_name_backups_keep_product_identity_across_reprocessing() {
+        let installed = Scratch::new();
+        let stage = Scratch::new();
+        let updated = Scratch::new();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let table = "act\twaypoint4\twaypoint5\twaypoint6\twaypoint7\twaypoint8\twaypoint9\n4\t\t\t\t\t\t\n";
+        for name in ["LiteHub", "BoHub", "NullHub"] {
+            let original = base(&installed.0, name);
+            let backup_name = format!("{name}_backup_{id}");
+            let backup = installed.0.join(&backup_name);
+            let output = derived(&stage.0, name, &backup_name);
+            inherit(Some(&original), &output, name).unwrap();
+            fs::rename(&original, &backup).unwrap();
+            fs::rename(&output, &original).unwrap();
+            let current = settings(&original, name).unwrap().unwrap();
+            assert_eq!(current.base_mod, name);
+            assert_eq!(current.waypoints_supported, name != "NullHub");
+            save(&original, name, "100001", &current.etag).unwrap();
+            let next = derived(&updated.0, name, &backup_name);
+            for root in [&original, &next] {
+                fs::write(
+                    root.join(format!("{name}.mpq/data/global/excel/actinfo.txt")),
+                    table,
+                )
+                .unwrap();
+            }
+            inherit_preferences(&original, &next, name).unwrap();
+            let inherited = settings(&next, name).unwrap().unwrap();
+            assert_eq!(inherited.game_data_version, "100001");
+            assert_eq!(inherited.base_mod, name);
+            assert_eq!(
+                fs::read_to_string(version_path(&backup, name)).unwrap(),
+                "93854"
+            );
+            let copy_name = format!("{name}Copy");
+            let copy = derived(&updated.0, &copy_name, &backup_name);
+            inherit(Some(&backup), &copy, &copy_name).unwrap();
+            assert_eq!(settings(&copy, &copy_name).unwrap().unwrap().base_mod, name);
+            let path = original.join("d2rhub-mod-manifest.json");
+            let mut manifest = json(&path).unwrap();
+            for wrong in [format!("Other_backup_{id}"), format!("{name}_backup_short")] {
+                manifest["source_mod_name"] = wrong.into();
+                put(&path, manifest.clone());
+                assert!(identity(&installed.0, name).is_err());
+            }
+        }
+    }
+
     #[test]
     fn interrupted_version_edit_restores_all_fixed_files() {
         let s = Scratch::new();

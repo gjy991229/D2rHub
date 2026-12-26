@@ -13,7 +13,8 @@ use super::validation::{
 };
 use crate::domain::mod_arguments::plain_mod_name;
 use crate::domain::mod_processing::{
-    validate_feature_group_entries, validate_preserved_feature_groups, GeneratorFeatureGroup,
+    validate_preserved_feature_groups, validate_runtime_feature_group_entries,
+    GeneratorFeatureGroup,
 };
 use crate::infrastructure::durable_fs;
 use crate::rune_audio::protocol::PROTOCOL_VERSION;
@@ -142,7 +143,9 @@ pub(super) fn write_replace_journal_with_stage_sync<F>(
 where
     F: FnOnce(&Path, &Path) -> Result<(), String>,
 {
-    validate_feature_group_entries(required_feature_groups, PROTOCOL_VERSION)
+    // The journal describes the original installation. The staged candidate
+    // must still satisfy the stricter output contract below.
+    validate_runtime_feature_group_entries(required_feature_groups, PROTOCOL_VERSION)
         .map_err(|error| format!("同名更新需要保留的功能组无效：{error}"))?;
     let staged_relative = staged_directory
         .strip_prefix(mods_directory)
@@ -269,6 +272,13 @@ fn quarantine_directory(
 }
 
 pub(super) fn recover_audio_mod_replacements(mods_directory: &Path) -> Result<(), String> {
+    recover_with_guard(mods_directory, &|_| Ok(()))
+}
+
+pub(super) fn recover_with_guard(
+    mods_directory: &Path,
+    check_idle: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
     let mut journal_paths = std::fs::read_dir(mods_directory)
         .map_err(|error| format!("无法检查 Mod 更新事务：{error}"))?
         .filter_map(Result::ok)
@@ -303,8 +313,9 @@ pub(super) fn recover_audio_mod_replacements(mods_directory: &Path) -> Result<()
         {
             return Err("Mod 更新事务记录版本或路径无效，已停止自动恢复".to_string());
         }
-        validate_feature_group_entries(&journal.required_feature_groups, PROTOCOL_VERSION)
+        validate_runtime_feature_group_entries(&journal.required_feature_groups, PROTOCOL_VERSION)
             .map_err(|error| format!("Mod 更新事务需要保留的功能组无效：{error}"))?;
+        check_idle(mod_name)?;
         let target_directory = mods_directory.join(mod_name);
         let staged_directory = mods_directory.join(&journal.staged_relative);
         let backup_directory = mods_directory.join(&journal.backup_relative);
@@ -511,25 +522,13 @@ pub(super) fn recover_audio_mod_replacements(mods_directory: &Path) -> Result<()
             cleanup_staged_directory(mods_directory, &staged_directory)?;
             remove_replace_journal(mods_directory, &journal_path)?;
         } else {
-            if journal.required_feature_groups.is_empty() {
-                validate_recoverable_audio_mod_directory(
-                    mods_directory,
-                    mod_name,
-                    &target_directory,
-                )
-                .map_err(|error| format!("旧版 Mod 恢复后校验失败：{error}"))?;
-            } else {
-                let restored = validate_audio_mod_directory(
-                    mods_directory,
-                    mod_name,
-                    target_directory.clone(),
-                )
-                .map_err(|error| format!("原功能组 Mod 恢复后严格校验失败：{error}"))?;
-                validate_preserved_feature_groups(
-                    &journal.required_feature_groups,
-                    &restored.feature_groups,
-                )?;
-            }
+            validate_recoverable_backup_directory(
+                mods_directory,
+                mod_name,
+                &target_directory,
+                &journal.required_feature_groups,
+            )
+            .map_err(|error| format!("旧版 Mod 恢复后校验失败：{error}"))?;
             // Keep the staged path as a rollback marker until the journal is durably removed. If
             // cleanup or journal deletion is interrupted, target+staging still selects legacy-safe
             // validation on the next launch rather than misclassifying the old target as new.

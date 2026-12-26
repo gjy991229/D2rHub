@@ -151,6 +151,12 @@ pub(crate) fn recover_updates(_app: &tauri::AppHandle, state: &SharedState) -> R
         for edition in ["CN", "Global", "Steam"] {
             if let Ok(path) = crate::lightweight_mod::installation_root(&c, edition) {
                 crate::resource_install::recover(&path.join("mods"))?;
+                if let Err(error) = crate::audio_mod::recover_idle_replacements(state, &c, &path) {
+                    crate::logger::report_background_error(
+                        "Mod",
+                        &format!("{edition} 同名加工或更新仍待恢复：{error}"),
+                    );
+                }
             }
         }
     }

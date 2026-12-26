@@ -32,9 +32,10 @@ pub(super) use manifest::LATEST_AUDIO_MOD_RECIPE_VERSION;
 #[cfg(test)]
 pub(super) use manifest::LEGACY_MANIFEST_FILE_NAME;
 pub(super) use manifest::REQUIRED_AUDIO_MOD_RECIPE_VERSION;
+pub(super) use manifest::{build_source, legacy_update_without_settings};
 use manifest::{
-    official_update_metadata, read_protocol_version, source_mod_name_from_manifest,
-    FEATURE_GROUP_PROTOCOL_RECIPE_VERSION, MANIFEST_FORMAT, PRODUCER_NAME,
+    official_update_metadata, read_protocol_version, FEATURE_GROUP_PROTOCOL_RECIPE_VERSION,
+    MANIFEST_FORMAT, PRODUCER_NAME,
 };
 use std::path::{Path, PathBuf};
 
@@ -190,12 +191,7 @@ pub(super) fn validate_audio_mod_credential(
     } else {
         false
     };
-    let build_mode = manifest
-        .get("build_mode")
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| matches!(*value, "minimal" | "augment"))
-        .map(str::to_string);
-    let source_mod_name = source_mod_name_from_manifest(&manifest, mods_directory);
+    let (build_mode, source_mod_name) = build_source(&manifest, mods_directory, mod_name)?;
     Ok(ValidatedAudioMod {
         directory: mod_directory,
         recipe_version,
@@ -318,12 +314,7 @@ fn validate_compatible_audio_mod_directory_with_policy(
     } else {
         false
     };
-    let build_mode = manifest
-        .get("build_mode")
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| matches!(*value, "minimal" | "augment"))
-        .map(str::to_string);
-    let source_mod_name = source_mod_name_from_manifest(&manifest, mods_directory);
+    let (build_mode, source_mod_name) = build_source(&manifest, mods_directory, mod_name)?;
 
     super::nav_resource::validate(&mod_directory, mod_name, &feature_groups)?;
     if has_audio_telemetry {
@@ -483,13 +474,17 @@ pub(super) fn validate_recoverable_backup_directory(
             backup_directory,
         );
     }
-    validate_required_feature_groups_directory(
+    // A backup can still have the previous loot layout. Verify its actual
+    // files against its own recipe, then check the recorded requirements.
+    let original = validate_compatible_audio_mod_directory(
         mods_directory,
         mod_name,
         backup_directory.to_path_buf(),
-        required_feature_groups,
-    )
-    .map(|_| ())
+    )?;
+    if !original.current_feature_protocol {
+        return Err("更新备份缺少可验证的功能组协议".into());
+    }
+    validate_preserved_feature_groups(required_feature_groups, &original.feature_groups)
 }
 
 pub(super) fn validate_audio_mod(
@@ -698,6 +693,17 @@ pub(super) fn credential_compatibility(
     )
 }
 
+/// Same-name processing moves the outer folder only. A genuine install with
+/// its own matching MPQ remains launchable even if its name resembles a backup.
+pub(crate) fn is_source_only_backup(mods_directory: &Path, name: &str) -> bool {
+    let Some(original) = super::backup_original_name(name) else {
+        return false;
+    };
+    let directory = mods_directory.join(name);
+    !directory.join(format!("{name}.mpq")).exists()
+        && directory.join(format!("{original}.mpq")).is_dir()
+}
+
 pub(super) fn installed_mods(mods_directory: &Path) -> Vec<InstalledMod> {
     let mut mods = std::fs::read_dir(mods_directory)
         .ok()
@@ -711,30 +717,25 @@ pub(super) fn installed_mods(mods_directory: &Path) -> Vec<InstalledMod> {
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             let mpq = entry.path().join(format!("{name}.mpq"));
-            if !mpq.exists() && processing_manifest_path(&entry.path()).is_none() {
-                if let Some((original, suffix)) = name.rsplit_once("_backup_") {
-                    if suffix.len() == 32
-                        && suffix.bytes().all(|b| b.is_ascii_hexdigit())
-                        && plain_mod_name(original).is_ok()
-                        && entry.path().join(format!("{original}.mpq")).is_dir()
-                    {
-                        return Some(InstalledMod {
-                            nav_version: None,
-                            name,
-                            source_mod_name: None,
-                            audio_ready: false,
-                            update_required: false,
-                            source_eligible: true,
-                            requires_unpack: false,
-                            unpack_recovery_required: false,
-                            feature_groups: Vec::new(),
-                            audio_reusable: false,
-                            auto_exit_on_death_enabled: false,
-                            room_tools_default_hell: true,
-                            scene_audio_enabled: true,
-                        });
-                    }
-                }
+            if is_source_only_backup(mods_directory, &name) {
+                return processing_manifest_path(&entry.path())
+                    .is_none()
+                    .then_some(InstalledMod {
+                        nav_version: None,
+                        name,
+                        source_mod_name: None,
+                        audio_ready: false,
+                        update_required: false,
+                        source_eligible: true,
+                        source_only: true,
+                        requires_unpack: false,
+                        unpack_recovery_required: false,
+                        feature_groups: Vec::new(),
+                        audio_reusable: false,
+                        auto_exit_on_death_enabled: false,
+                        room_tools_default_hell: true,
+                        scene_audio_enabled: true,
+                    });
             }
             let pending = crate::mpq_mod::has_pending_conversion(&entry.path());
             if mpq.is_file() || pending {
@@ -745,6 +746,7 @@ pub(super) fn installed_mods(mods_directory: &Path) -> Vec<InstalledMod> {
                     audio_ready: false,
                     update_required: false,
                     source_eligible: false,
+                    source_only: false,
                     requires_unpack: true,
                     unpack_recovery_required: pending,
                     feature_groups: Vec::new(),
@@ -824,6 +826,7 @@ pub(super) fn installed_mods(mods_directory: &Path) -> Vec<InstalledMod> {
                 audio_ready,
                 update_required,
                 source_eligible,
+                source_only: false,
                 feature_groups,
                 audio_reusable,
                 auto_exit_on_death_enabled,
@@ -917,6 +920,13 @@ pub(super) fn validate_generator_output(
         return Err("生成器返回的 Mod 名称与用户指定名称不一致".to_string());
     }
     let validated = validate_audio_mod(output_directory, &report.mod_name)?;
+    if validated
+        .feature_groups
+        .iter()
+        .any(|g| g.id == super::NavMode::Map.id())
+    {
+        super::nav_resource::validate_map_output(&validated.directory, &report.mod_name)?;
+    }
     if validated
         .recipe_version
         .is_none_or(|version| version < REQUIRED_AUDIO_MOD_RECIPE_VERSION)

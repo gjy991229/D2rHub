@@ -622,6 +622,27 @@ fn save_account(config: &GlobalConfig, id: &str, auth_mode: &str, token: Option<
 }
 
 #[test]
+fn default_and_scheme_launch_preflights_exclude_source_backups() {
+    let root = temp_dir("backup_source");
+    let config = configure_global_install(&root, false);
+    save_account(&config, "acount1", "token", Some("00"));
+    let mut meta = AccountManager::load_meta(&config.accounts_dir, "acount1").unwrap();
+    let name = format!("Sample_backup_{}", "a".repeat(32));
+    let backup = root.join("game/mods").join(&name);
+    std::fs::create_dir_all(backup.join("Sample.mpq")).unwrap();
+    meta.mod_args = format!("-mod {name} -txt");
+    let purpose = ContextPurpose::LaunchGame;
+    let context = super::LaunchContext::for_account(&config, &meta, purpose).unwrap();
+    assert!(super::preflight_scheme_mod(&meta, &context).is_err());
+    let error = super::preflight_account_meta(&config, &meta, purpose).unwrap_err();
+    assert!(error.to_string().contains("备份"));
+    std::fs::create_dir_all(backup.join(format!("{name}.mpq"))).unwrap();
+    assert!(super::preflight_scheme_mod(&meta, &context).is_ok());
+    assert!(super::preflight_account_meta(&config, &meta, purpose).is_ok());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn batch_preflight_rejects_a_later_account_before_launch_side_effects() {
     let root = temp_dir("token_batch");
     let config = configure_global_install(&root, false);

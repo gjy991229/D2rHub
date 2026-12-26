@@ -29,16 +29,50 @@ pub(super) fn read_protocol_version(path: &Path) -> Result<u8, String> {
         .ok_or_else(|| format!("{} 缺少协议版本", path.display()))
 }
 
-pub(super) fn source_mod_name_from_manifest(
+/// The source for a rebuild is the original base, not the last directory copied.
+/// r26/r27 augmentations of vanilla Mods recorded an explicit null and the
+/// copied Mod's own Excel path. Only older, absent fields need path inference.
+pub(in crate::audio_mod) fn build_source(
     manifest: &serde_json::Value,
     mods_directory: &Path,
-) -> Option<String> {
-    if let Some(source) = manifest
-        .get("source_mod_name")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|value| plain_mod_name(value).ok())
+    mod_name: &str,
+) -> Result<(Option<String>, Option<String>), String> {
+    let mode = match manifest.get("build_mode") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(value))
+            if matches!(value.as_str(), "minimal" | "augment") =>
+        {
+            Some(value.clone())
+        }
+        _ => return Err("加工清单的来源模式无效".into()),
+    };
+    let source = match manifest.get("source_mod_name") {
+        Some(serde_json::Value::Null)
+            if mode.as_deref() == Some("augment")
+                && manifest["source_mod_copied"] == true
+                && manifest["producer"] == PRODUCER_NAME
+                && manifest["manifest_format"] == MANIFEST_FORMAT
+                && manifest["mod_name"] == mod_name
+                && matches!(manifest["recipe_version"].as_u64(), Some(26 | 27)) =>
+        {
+            return Ok((Some("minimal".into()), None));
+        }
+        Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(value)) => Some(plain_mod_name(value)?.to_string()),
+        None if mode.as_deref() != Some("minimal") => infer_legacy_source(manifest, mods_directory)
+            .filter(|name| !name.eq_ignore_ascii_case(mod_name)),
+        None => None,
+        _ => return Err("加工清单的来源 Mod 名称无效".into()),
+    };
+    Ok((mode, source))
+}
+
+fn infer_legacy_source(manifest: &serde_json::Value, mods_directory: &Path) -> Option<String> {
+    if manifest["recipe_version"]
+        .as_u64()
+        .is_some_and(|v| v >= u64::from(FEATURE_GROUP_PROTOCOL_RECIPE_VERSION))
     {
-        return Some(source.to_string());
+        return None;
     }
 
     // 0.1.1–0.1.3 only recorded the copied Excel directory. Match that path against
@@ -88,6 +122,28 @@ pub(super) fn official_update_metadata(
     let manifest_path = processing_manifest_path(&mod_directory)?;
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(manifest_path).ok()?).ok()?;
+    update_metadata(&manifest, mods_directory, mod_name)
+}
+
+/// Legacy update eligibility never grants access to Hub product settings.
+pub(in crate::audio_mod) fn legacy_update_without_settings(
+    manifest: &serde_json::Value,
+    mods_directory: &Path,
+    mod_name: &str,
+) -> bool {
+    manifest["protocol_version"]
+        .as_u64()
+        .is_some_and(|protocol| {
+            protocol > 0 && protocol <= u64::from(crate::rune_audio::protocol::PROTOCOL_VERSION)
+        })
+        && update_metadata(manifest, mods_directory, mod_name).is_some()
+}
+
+fn update_metadata(
+    manifest: &serde_json::Value,
+    mods_directory: &Path,
+    mod_name: &str,
+) -> Option<OfficialUpdateMetadata> {
     if manifest
         .get("protocol_version")
         .is_none_or(|value| value.as_u64().is_none())
@@ -113,23 +169,8 @@ pub(super) fn official_update_metadata(
         None | Some(serde_json::Value::Null) => None,
         Some(value) => Some(u32::try_from(value.as_u64()?).ok()?),
     };
-    let build_mode = match manifest.get("build_mode") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(value))
-            if matches!(value.as_str(), "minimal" | "augment") =>
-        {
-            Some(value.clone())
-        }
-        _ => return None,
-    };
-    let source_mod_name = match manifest.get("source_mod_name") {
-        None | Some(serde_json::Value::Null) => {
-            source_mod_name_from_manifest(&manifest, mods_directory)
-        }
-        Some(serde_json::Value::String(value)) => Some(plain_mod_name(value).ok()?.to_string()),
-        _ => return None,
-    };
-    let groups = crate::domain::mod_processing::parse_feature_groups(&manifest).ok()?;
+    let (build_mode, source_mod_name) = build_source(manifest, mods_directory, mod_name).ok()?;
+    let groups = crate::domain::mod_processing::parse_feature_groups(manifest).ok()?;
     let feature_groups = groups.iter().map(|group| group.id.clone()).collect();
     Some(OfficialUpdateMetadata {
         recipe_version,
@@ -137,4 +178,129 @@ pub(super) fn official_update_metadata(
         source_mod_name,
         feature_groups,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_mod::{self, TemporaryDirectory};
+    use crate::rune_audio::{
+        catalog::AREA_CATALOG_FILE_NAME, item_catalog::ITEM_CATALOG_FILE_NAME,
+        protocol::PROTOCOL_VERSION,
+    };
+    use serde_json::{json, Value};
+    use std::fs;
+
+    fn temporary_mods() -> TemporaryDirectory {
+        TemporaryDirectory::create(
+            std::env::temp_dir().join(format!("hub-lineage-{}", uuid::Uuid::new_v4())),
+        )
+        .unwrap()
+    }
+
+    fn vanilla() -> Value {
+        json!({
+            "manifest_format": MANIFEST_FORMAT, "producer": PRODUCER_NAME,
+            "mod_name": "Demo", "protocol_version": PROTOCOL_VERSION,
+            "recipe_version": LATEST_AUDIO_MOD_RECIPE_VERSION,
+            "build_mode":"minimal", "source_mod_name":null, "source_mod_copied":false,
+            "feature_groups": [{"id":"audio_telemetry", "recipe_version":10,
+                "fingerprint":"audio-v10;protocol=7;areas=none;track=runes;gain_mdb=-30000"}],
+        })
+    }
+
+    fn write_mod(mods: &Path, doc: &Value) -> PathBuf {
+        let dir = mods.join("Demo");
+        fs::create_dir_all(dir.join("Demo.mpq/data/global")).unwrap();
+        fs::write(
+            dir.join(MANIFEST_FILE_NAME),
+            serde_json::to_vec(doc).unwrap(),
+        )
+        .unwrap();
+        for file in [AREA_CATALOG_FILE_NAME, ITEM_CATALOG_FILE_NAME] {
+            fs::write(
+                dir.join(file),
+                json!({"protocol_version":PROTOCOL_VERSION}).to_string(),
+            )
+            .unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn explicit_null_keeps_vanilla_ancestry_and_never_infers_the_last_copy() {
+        let mods = temporary_mods();
+        let mut doc = vanilla();
+        doc["build_mode"] = json!("augment");
+        doc["source_mod_copied"] = json!(true);
+        doc["source_excel_directory"] = json!(mods.path().join("Demo/Demo.mpq/data/global/excel"));
+        for recipe in [26, 27] {
+            doc["recipe_version"] = json!(recipe);
+            let old = write_mod(mods.path(), &doc);
+            let full = audio_mod::validate_audio_mod(mods.path(), "Demo").unwrap();
+            let fast = audio_mod::validate_audio_mod_credential(mods.path(), "Demo").unwrap();
+            for checked in [full, fast] {
+                assert_eq!(checked.build_mode.as_deref(), Some("minimal"));
+                assert!(checked.source_mod_name.is_none());
+            }
+            let metadata = official_update_metadata(mods.path(), "Demo").unwrap();
+            assert_eq!(metadata.build_mode.as_deref(), Some("minimal"));
+            assert!(metadata.source_mod_name.is_none());
+            let stage = temporary_mods();
+            let next = write_mod(stage.path(), &vanilla());
+            crate::hub_mod_settings::inherit_preferences(&old, &next, "Demo").unwrap();
+        }
+        doc["source_mod_name"] = json!("Demo");
+        // A named self-reference may be a lost third-party source.
+        assert_eq!(
+            build_source(&doc, mods.path(), "Demo")
+                .unwrap()
+                .0
+                .as_deref(),
+            Some("augment")
+        );
+        doc["source_mod_name"] = json!("../Other");
+        assert!(build_source(&doc, mods.path(), "Demo").is_err());
+        doc.as_object_mut().unwrap().remove("source_mod_name");
+        doc.as_object_mut().unwrap().remove("recipe_version");
+        assert_eq!(
+            build_source(&doc, mods.path(), "Demo").unwrap(),
+            (Some("augment".into()), None)
+        );
+    }
+
+    #[test]
+    fn legacy_updates_commit_without_inheriting_product_permissions() {
+        for legacy in [
+            json!({"protocol_version":PROTOCOL_VERSION - 1, "mod_name":"Demo"}),
+            json!({"protocol_version":PROTOCOL_VERSION,"build_mode":"minimal"}),
+            json!({"protocol_version":PROTOCOL_VERSION,"manifest_format":MANIFEST_FORMAT,"mod_name":"Demo"}),
+        ] {
+            let mods = temporary_mods();
+            let old = write_mod(mods.path(), &legacy);
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let stage = mods.path().join(format!(".d2rhub-upgrade-stage-{id}"));
+            let next = write_mod(&stage, &vanilla());
+            let backup = mods.path().join(format!(".d2rhub-upgrade-backup-{id}"));
+            assert!(audio_mod::compatibility(mods.path(), "-mod Demo -txt").update_required);
+            crate::hub_mod_settings::inherit_preferences(&old, &next, "Demo").unwrap();
+            assert!(!next.join("d2rhub-base-mod.json").exists());
+            audio_mod::replace_audio_mod_directory(mods.path(), "Demo", &next, &backup, &[])
+                .unwrap();
+            assert!(audio_mod::compatibility(mods.path(), "-mod Demo -txt").ready);
+            assert!(!backup.exists());
+        }
+        let mods = temporary_mods();
+        let foreign = write_mod(
+            mods.path(),
+            &json!({"protocol_version":6, "producer":"foreign"}),
+        );
+        assert!(audio_mod::settings_source(mods.path(), "Demo").is_err());
+        assert!(super::super::validate_recoverable_audio_mod_directory(
+            mods.path(),
+            "Demo",
+            &foreign
+        )
+        .is_err());
+    }
 }

@@ -14,8 +14,11 @@ export function ModBatchPanel({ workflow }: { workflow: ModWorkflowController })
   const [navigation, setNavigation] = useState(false);
   const [inventory, setInventory] = useState(false);
   const { batch, en } = workflow;
-  const candidates = (batch.inspection?.installed_mods ?? []).filter(mod => (batch.mode === "create" || batch.mode === "replace-source")
-    ? mod.source_eligible || mod.requires_unpack : mod.feature_groups.length || mod.update_required);
+  const candidates = (batch.inspection?.installed_mods ?? []).filter(mod => {
+    if (mod.source_only) return batch.mode === "create" && mod.source_eligible;
+    return batch.mode === "create" || batch.mode === "replace-source"
+      ? mod.source_eligible || mod.requires_unpack : mod.feature_groups.length || mod.update_required;
+  });
   const labels = { "replace-source": en ? "Keep source names + backup" : "同名加工并备份", create: en ? "New copies" : "加工新副本", augment: en ? "Add modules" : "增补模块", rebuild: en ? "Update modules" : "模块更新" };
   const states = { blocked: en ? "Blocked" : "需处理", pending: en ? "Pending" : "待执行", running: en ? "Processing" : "处理中", success: en ? "Complete" : "成功", failed: en ? "Failed" : "失败", skipped: en ? "Not started" : "未开始" };
   const featureLabels: [keyof AudioModFeatureSelection, string, string][] = [
@@ -84,7 +87,7 @@ export function ModBatchPanel({ workflow }: { workflow: ModWorkflowController })
         {batch.loading ? <p className="mod-empty-state" role="status">{en ? "Inspecting Mods…" : "正在检查 Mod…"}</p> : candidates.length ? <div className="mod-batch-sources">
           <div className="mod-batch-columns" aria-hidden="true"><span>{en ? "Source Mod" : "源 Mod"}</span><span>{batch.mode === "create" ? (en ? "Output name" : "输出名称") : (en ? "Original source" : "原始来源")}</span></div>
           {candidates.map(mod => <div className="mod-batch-source" data-selected={batch.selected.includes(mod.name)} data-disabled={mod.requires_unpack || undefined} key={mod.name}>
-            <label><input type="checkbox" checked={batch.selected.includes(mod.name)} disabled={mod.requires_unpack} onChange={event => batch.select(event.target.checked ? [...batch.selected, mod.name] : batch.selected.filter(name => name !== mod.name))} /><PackageOpen size={15} aria-hidden="true" /><strong>{mod.name}</strong></label>
+            <label><input type="checkbox" checked={batch.selected.includes(mod.name)} disabled={mod.requires_unpack} onChange={event => batch.select(event.target.checked ? [...batch.selected, mod.name] : batch.selected.filter(name => name !== mod.name))} /><PackageOpen size={15} aria-hidden="true" /><strong>{mod.name}{mod.source_only && (en ? " (backup)" : "（备份）")}</strong></label>
             {mod.requires_unpack ? <span className="mod-section-description">{en ? "Unpack in the library first" : "请先在 Mod 库解压"}</span> : batch.mode === "create"
               ? <input className="settings-input" aria-label={`${mod.name} ${en ? "output name" : "输出名称"}`} value={batch.names[mod.name] ?? `${mod.name}-Hub`} onChange={event => batch.changeName(mod.name, event.target.value)} />
               : batch.mode === "replace-source" ? <small>{en ? "Output: " : "输出："}{mod.name}{en ? " · Original folder retained as backup" : " · 原目录加后缀备份"}</small>

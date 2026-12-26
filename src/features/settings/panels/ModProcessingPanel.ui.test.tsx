@@ -63,6 +63,23 @@ describe("ModProcessingPanel", () => {
     } })} />);
     expect(screen.queryByRole("checkbox", { name: "创建房间默认地狱" })).toBeNull();
   });
+  it("switches away from same-name processing when a backup is selected", async () => {
+    const backup = { ...modState.installed_mods[0], name: "OnlySource", source_only: true, feature_groups: [] };
+    const state = { ...modState, installed_mods: [...modState.installed_mods, backup] };
+    const recipe = { kind: "create" as const, source: "MyExistingMod", name: "NewCopy", replaceSource: true };
+    const before = workflowFixture({ state, draft: { recipe } });
+    const { rerender } = render(<ModProcessingPanel workflow={before} />);
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "源 Mod" }), backup.name);
+    const next = { ...recipe, source: backup.name, replaceSource: false };
+    expect(before.actions.changeRecipe).toHaveBeenCalledWith(next);
+    const after = workflowFixture({ state, draft: { recipe: next } });
+    rerender(<ModProcessingPanel workflow={after} />);
+    expect(after.blockedReason).toBe("");
+    expect((screen.getByRole("radio", { name: /沿用源名称/ }) as HTMLButtonElement).disabled).toBe(true);
+    const stale = workflowFixture({ state, draft: { recipe: { ...next, replaceSource: true } } });
+    expect(stale.blockedReason).toContain("备份");
+  });
+
   it("offers native loot buttons and same-name processing with retained backups", async () => {
     const workflow = workflowFixture({ draft: { recipe: { kind: "create", source: "MyExistingMod", name: "Unused", replaceSource: true } } });
     render(<ModProcessingPanel workflow={workflow} />);

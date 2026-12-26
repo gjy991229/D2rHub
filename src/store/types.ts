@@ -393,6 +393,7 @@ export interface InstalledAudioMod {
   audio_ready: boolean;
   update_required: boolean;
   source_eligible: boolean;
+  source_only?: boolean;
   requires_unpack?: boolean;
   unpack_recovery_required?: boolean;
   feature_groups: string[];
