@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { launchModLabel } from "../../utils/launchGroups";
 import { Check, ChevronDown, PackagePlus } from "lucide-react";
@@ -7,8 +7,9 @@ import "../../styles/accountModPicker.css";
 
 import type { AccountMeta, LaunchGroupMember, ModCapsulePool } from "../../store/types";
 import {
+  accountModEdition,
   capsuleFeatureLabels,
-  capsuleSelectionForAccount,
+  capsulePickerLabels,
   compatibleCapsulesForAccount,
 } from "../../features/modCapsules/model";
 import { useI18n } from "../../i18n";
@@ -56,11 +57,13 @@ export function AccountModEditor({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuId = `account-mod-picker-${useId().replaceAll(":", "")}`;
   const activeArguments = isSelectionMode ? schemeMember?.mod_args ?? "" : account.mod_args;
-  const selection = capsuleSelectionForAccount(modCapsulePool, account.id);
-  const capsules = compatibleCapsulesForAccount(modCapsulePool, account.id);
+  const edition = accountModEdition(account, modCapsulePool);
+  const capsules = useMemo(() => compatibleCapsulesForAccount(modCapsulePool, account.id), [modCapsulePool, account.id]);
+  const pickerLabels = useMemo(() => capsulePickerLabels(capsules, isEnglish), [capsules, isEnglish]);
   const selected = capsules.find((capsule) => capsule.launch_arguments.trim() === activeArguments.trim()) ?? null;
   const activeLabel = activeArguments.trim()
-    ? selected?.name ?? launchModLabel(activeArguments, isEnglish ? "Custom arguments" : "自定义参数")
+    ? selected ? pickerLabels.get(selected.id) ?? selected.name
+      : launchModLabel(activeArguments, isEnglish ? "Custom arguments" : "自定义参数")
     : isEnglish ? "Original" : "原版";
 
   const updatePosition = useCallback(() => {
@@ -180,7 +183,7 @@ export function AccountModEditor({
         type="button"
         className="hig-badge mod-chip account-mod-manage-trigger"
         title={isEnglish ? "Open Mod Management to add shared arguments" : "前往 Mod 管理新增共享参数"}
-        onClick={() => onOpenModManager?.("add", selection?.edition)}
+        onClick={() => onOpenModManager?.("add", edition)}
       >
         <PackagePlus size={11} aria-hidden="true" />
       </button>
@@ -199,8 +202,8 @@ export function AccountModEditor({
           onKeyDown={handleMenuKeyDown}
         >
           <div className="account-mod-picker-heading">
-            <div><strong>{isEnglish ? "Select Mod" : "选择 Mod"}</strong><span>{selection?.edition ?? (isEnglish ? "Edition unknown" : "版本未确定")}</span></div>
-            <button type="button" role="menuitem" onClick={() => { close(); onOpenModManager?.(); }}>{isEnglish ? "Manage" : "管理"}</button>
+            <div><strong>{isEnglish ? "Select Mod" : "选择 Mod"}</strong><span>{edition ?? (isEnglish ? "Edition unknown" : "版本未确定")}</span></div>
+            <button type="button" role="menuitem" onClick={() => { close(); onOpenModManager?.(undefined, edition); }}>{isEnglish ? "Manage" : "管理"}</button>
           </div>
           <div className="account-mod-picker-capsules">
             <button
@@ -218,6 +221,7 @@ export function AccountModEditor({
             {capsules.map((capsule) => {
               const active = capsule.launch_arguments.trim() === activeArguments.trim();
               const features = capsuleFeatureLabels(capsule, isEnglish, minimalMode);
+              const label = pickerLabels.get(capsule.id) ?? capsule.name;
               return (
                 <button
                   type="button"
@@ -228,10 +232,10 @@ export function AccountModEditor({
                   data-active={active ? "true" : undefined}
                   data-processed={capsule.processed ? "true" : undefined}
                   key={capsule.id}
-                  title={`${capsule.name}${features.length ? ` · ${features.join("、")}` : ""}`}
+                  title={[label, ...features].join(" · ")}
                   onClick={() => void choose(capsule.id, capsule.launch_arguments)}
                 >
-                  <span>{capsule.name}</span>
+                  <span>{label}</span>
                   {active && <Check size={11} aria-hidden="true" />}
                 </button>
               );
@@ -247,7 +251,7 @@ export function AccountModEditor({
             {isEnglish ? "No Mods are available for this edition. Scan or add one in Mod Management." : "当前版本还没有可用 Mod，请前往 Mod 管理扫描或新增。"}
           </p>}
           {onOpenModManager && <button type="button" role="menuitem" className="account-mod-picker-manage"
-            onClick={() => { close(false); onOpenModManager("add", selection?.edition); }}>
+            onClick={() => { close(false); onOpenModManager("add", edition); }}>
             <PackagePlus size={13} />{isEnglish ? "Manage Mods & custom arguments" : "管理 Mod 与自定义参数"}
           </button>}
         </div>,

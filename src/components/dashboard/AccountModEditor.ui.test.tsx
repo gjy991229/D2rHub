@@ -49,6 +49,25 @@ const pool: ModCapsulePool = {
 afterEach(cleanup);
 
 describe("AccountModEditor", () => {
+  it.each([["steam", "Steam"], ["token", "Global"]])("passes the %s account edition to Manage before the catalog loads", async (mode, edition) => {
+    const onOpenModManager = vi.fn();
+    render(<AccountModEditor account={{ ...account, region: "KR", auth_mode: mode }} onOpenModManager={onOpenModManager} />);
+    await userEvent.click(screen.getByTitle(/当前 Mod：原版/));
+    await userEvent.click(screen.getByRole("menuitem", { name: "管理" }));
+    expect(onOpenModManager).toHaveBeenCalledWith(undefined, edition);
+  });
+
+  it("distinguishes installed and custom same-name presets in the menu and on the active card", async () => {
+    const variants = [1, 2].map(number => ({
+      ...pool.capsules[0], id: "alt-" + number, origin: "custom", launch_arguments: "-mod Shared -txt -w " + number,
+    }));
+    render(<AccountModEditor account={{ ...account, mod_args: variants[1].launch_arguments }}
+      modCapsulePool={{ ...pool, capsules: [...pool.capsules, ...variants] }} />);
+    await userEvent.click(screen.getByTitle(/当前 Mod：预设 2 · Shared/));
+    for (const name of ["已安装 · Shared", "预设 1 · Shared", "预设 2 · Shared"]) {
+      expect(screen.getByRole("menuitemradio", { name }).getAttribute("aria-checked")).toBe(String(name.startsWith("预设 2")));
+    }
+  });
   it("prevents another selection while a Mod assignment is pending", async () => {
     const user = userEvent.setup();
     const onAssign = vi.fn();

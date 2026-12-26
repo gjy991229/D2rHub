@@ -86,6 +86,28 @@ function modFixture() {
   return { accounts, group, onAssign };
 }
 
+it("shows the same preset labels in mini mode and when restoring a temporary choice", () => {
+  const mod = { id: "installed", name: "Team", edition: "CN", origin: "scanned", ready: true, launch_arguments: "-mod Team -txt" };
+  const preset = { ...mod, id: "custom", origin: "custom", launch_arguments: "-mod Team -txt -w" };
+  const pool = {
+    accounts: [{ account_id: "one", edition: "CN" }],
+    capsules: [mod, { ...preset, id: "global", edition: "Global" }, preset],
+  } as unknown as ModCapsulePool;
+  useAccounts.setState({ accounts: [{ id: "one", display_name: "Leader", auth_mode: "token", initialized: true, mod_args: preset.launch_arguments } as AccountMeta] });
+  useGlobalConfig.setState({ config: { ...useGlobalConfig.getState().config!, launch_groups: [
+    { id: "team", name: "Team", account_ids: ["one"], members: [{ account_id: "one", mod_args: mod.launch_arguments }] },
+  ] } });
+  renderMini({ modCapsulePool: pool });
+  const saved = screen.getByRole("combobox", { name: "Leader Default Mod" }) as HTMLSelectElement;
+  expect(saved.selectedOptions[0].textContent).toBe("Preset 1 · Team");
+  expect(saved.title).toContain("Preset 1 · Team");
+  fireEvent.change(screen.getByRole("combobox", { name: /Account scope/ }), { target: { value: "team" } });
+  const temporary = screen.getByRole("combobox", { name: "Leader Mod for this launch" }) as HTMLSelectElement;
+  expect(temporary.selectedOptions[0].textContent).toBe("Installed · Team");
+  fireEvent.change(temporary, { target: { value: "custom" } });
+  expect(screen.getByRole("option", { name: "Restore scheme · Installed · Team" })).toBeTruthy();
+});
+
 it("uses a one-shot Mod per target and restores the scheme after dispatch", async () => {
   const { accounts, group, onAssign } = modFixture();
   const before = JSON.stringify({ accounts, group });

@@ -1,8 +1,11 @@
 import type {
+  AccountMeta,
   ModCapsule,
   ModCapsuleAccountSelection,
   ModCapsulePool,
 } from "../../store/types";
+import { normalizeAccountRegion } from "../../utils/regionPaths";
+import type { ModEdition } from "../mods/workflow/types";
 
 export const AUDIO_TELEMETRY_CAPSULE_FEATURE = "audio_telemetry";
 export const ROOM_TOOLS_CAPSULE_FEATURE = "in_game_room_tools";
@@ -64,6 +67,16 @@ export function capsuleSelectionForAccount(
   return pool?.accounts.find((entry) => entry.account_id === accountId) ?? null;
 }
 
+/** Steam and Battle.net can share a region but never share a Mod directory. */
+export function accountModEdition(account: AccountMeta | undefined, pool: ModCapsulePool | null): ModEdition | undefined {
+  if (!account) return undefined;
+  if (account.auth_mode === "steam") return "Steam";
+  const region = normalizeAccountRegion(account.region);
+  if (region) return region === "CN" ? "CN" : "Global";
+  const edition = capsuleSelectionForAccount(pool, account.id)?.edition;
+  return edition === "CN" || edition === "Global" || edition === "Steam" ? edition : undefined;
+}
+
 export function selectedCapsuleForAccount(
   pool: ModCapsulePool | null,
   accountId: string,
@@ -80,6 +93,28 @@ export function compatibleCapsulesForAccount(
   const edition = capsuleSelectionForAccount(pool, accountId)?.edition;
   if (!edition) return [];
   return (pool?.capsules ?? []).filter((capsule) => capsule.edition === edition && capsule.ready);
+}
+
+/** Keep unique names short and distinguish same-name presets without exposing raw launch arguments. */
+export function capsulePickerLabels(capsules: ModCapsule[], en: boolean): Map<string, string> {
+  const grouped = new Map<string, ModCapsule[]>();
+  for (const capsule of capsules) {
+    const name = `${capsule.edition}:${capsule.name.toLowerCase()}`;
+    const group = grouped.get(name);
+    if (group) group.push(capsule);
+    else grouped.set(name, [capsule]);
+  }
+  const labels = new Map<string, string>();
+  for (const group of grouped.values()) {
+    if (group.length < 2) continue;
+    let number = 0;
+    for (const capsule of group) {
+      const kind = capsule.origin === "scanned" ? (en ? "Installed" : "已安装")
+        : (en ? "Preset " : "预设 ") + ++number;
+      labels.set(capsule.id, `${kind} · ${capsule.name}`);
+    }
+  }
+  return labels;
 }
 
 export function accountUsesCapsuleFeature(

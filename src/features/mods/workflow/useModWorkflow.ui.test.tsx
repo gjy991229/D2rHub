@@ -291,6 +291,63 @@ it("retains intentional edits as a draft and allows explicit discard without sta
 
 
 describe("installation-only Mod processing", () => {
+  const updateRequest = { origin: "library", edition: "CN", source: { name: "MyExistingMod", processed: true } } as const;
+  it.each([false, true])("keeps existing assignments when adding to or updating a library Mod (update=%s)", async update => {
+    const { result, onApplied } = mount();
+    vi.mocked(invokeCommand).mockImplementation(async () => ({
+      ...modState, account_id: "", installed_mods: [{ ...modState.installed_mods[0], update_required: update }],
+    }) as never);
+    act(() => result.current.actions.requestProcessing(updateRequest));
+    await waitFor(() => expect(result.current.inspection.state?.account_id).toBe(""));
+    act(() => {
+      if (!update) result.current.actions.changeFeatures({ includePartyLoot: true });
+      result.current.actions.setProcessorReady(true);
+    });
+    expect(result.current.blockedReason).toBe("");
+    await act(() => result.current.actions.prepare());
+    expect(invokeCommand).toHaveBeenCalledWith("upgrade_audio_mod", expect.objectContaining({
+      accountId: "", edition: "CN", modName: "MyExistingMod",
+    }));
+    expect(invokeCommand).not.toHaveBeenCalledWith("apply_audio_mod_to_account", expect.anything());
+    expect(onApplied).toHaveBeenCalledWith(expect.objectContaining({ installationEdition: "CN", accountId: "" }));
+  });
+
+  it("only applies to an explicitly chosen account of the same installation, keeping feature edits", async () => {
+    const { result } = mount();
+    act(() => result.current.actions.requestProcessing(updateRequest));
+    await waitFor(() => expect(result.current.inspection.state?.account_id).toBe(""));
+    act(() => {
+      result.current.actions.changeFeatures({ includePartyLoot: true });
+      result.current.actions.chooseTarget("global");
+    });
+    expect(result.current.draft).toMatchObject({ accountId: "", installationOnly: true });
+    act(() => result.current.actions.chooseTarget("two"));
+    await waitFor(() => expect(result.current.inspection.state?.account_id).toBe("two"));
+    act(() => result.current.actions.setProcessorReady(true));
+    await act(() => result.current.actions.prepare());
+    expect(invokeCommand).toHaveBeenCalledWith("upgrade_audio_mod", expect.objectContaining({
+      accountId: "two", modName: "MyExistingMod", includePartyLoot: true,
+    }));
+    const applied = vi.mocked(invokeCommand).mock.calls.filter(([name]) => name === "apply_audio_mod_to_account");
+    expect(applied).toEqual([["apply_audio_mod_to_account", { accountId: "two", modName: "MyExistingMod" }]]);
+  });
+
+  it("defaults to files only after switching to an existing Mod and supports opting out of assignment", async () => {
+    const { result } = mount();
+    act(() => result.current.actions.requestProcessing({ origin: "library", edition: "CN" }));
+    await waitFor(() => expect(result.current.inspection.state?.account_id).toBe("one"));
+    act(() => result.current.actions.changeRecipe({ kind: "augment", modName: "MyExistingMod" }));
+    await waitFor(() => expect(result.current.inspection.state?.account_id).toBe(""));
+    act(() => {
+      result.current.actions.chooseTarget("one");
+      result.current.actions.changeRecipe({ kind: "augment", modName: "MyExistingMod", rebuild: true });
+    });
+    expect(result.current.draft).toMatchObject({ accountId: "one", installationOnly: false });
+    act(() => result.current.actions.chooseTarget(""));
+    await waitFor(() => expect(result.current.inspection.state?.account_id).toBe(""));
+    expect(result.current.draft).toMatchObject({ accountId: "", installationOnly: true, recipe: { rebuild: true } });
+  });
+
   it("builds for a game installation without creating or configuring an account", async () => {
     vi.mocked(invokeCommand).mockImplementation(async (command, args) => {
       if (command === "get_audio_mod_setup_state") return { ...modState, account_id: "", ...(args && "modName" in args && args.modName === "New" ? { ...ready, account_id: "", launch_arguments: "-mod New -txt" } : {}) } as never;

@@ -2,7 +2,7 @@ import { notifyModCatalogChanged } from "../../modCapsules/catalogChanges";
 import { useRef, useState, type RefObject } from "react";
 import { invokeCommand, listenEvent } from "../../../platform/tauri";
 import type { AccountMeta, AudioModSetupState } from "../../../store/types";
-import { normalizeAccountRegion } from "../../../utils/regionPaths";
+import { accountModEdition } from "../../modCapsules/model";
 import type { ModCapsuleController } from "../../modCapsules/useModCapsulePool";
 import { audioModFeatureInvokeOptions, type AudioModPrepareProgress, type AudioModFeatureSelection } from "../featureContract";
 import { batchPlan, type BatchMode, type BatchRow } from "./batchModel";
@@ -25,13 +25,8 @@ export function useBatchProcessing(accounts: AccountMeta[], catalog: ModCapsuleC
   const stop = useRef(false);
   const revision = useRef(0);
   const latest = useRef({ accounts, catalog }); latest.current = { accounts, catalog };
-  const eligible = (value: AccountMeta, target: ModEdition) => {
-    if (!value.initialized) return false;
-    if (value.auth_mode === "steam") return target === "Steam";
-    const region = normalizeAccountRegion(value.region);
-    const savedEdition = latest.current.catalog.pool?.accounts.find(entry => entry.account_id === value.id)?.edition;
-    return (region ? (region === "CN" ? "CN" : "Global") : savedEdition) === target;
-  };
+  const eligible = (value: AccountMeta, target: ModEdition) =>
+    value.initialized && accountModEdition(value, latest.current.catalog.pool) === target;
   const load = async (id: string) => {
     if (lock.current) return;
     const ticket = ++revision.current;

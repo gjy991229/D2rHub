@@ -30,7 +30,8 @@ export function useDashboardDialogs(petModuleAvailable: boolean) {
   return {
     settings, openSettings, closeSettings,
     openModManager: (action?: "add", edition?: string | null) =>
-      openSettings(action === "add" ? `mod-processing:add:${edition ?? ""}` : "mod-processing"),
+      openSettings(action === "add" ? `mod-processing:add:${edition ?? ""}`
+        : edition ? `mod-processing:library:${edition}` : "mod-processing"),
     showInit: account !== null,
     tokenUpdateAccount: account?.mode === "token" ? account.account : null,
     reinitializeAccount: account?.mode === "reinitialize" ? account.account : null,

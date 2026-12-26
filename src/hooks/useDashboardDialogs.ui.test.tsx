@@ -28,4 +28,8 @@ it("clears account targeting when opening settings from another entry point", ()
   expect(result.current.settings).toEqual({
     open: true, tab: "mod-processing:add:CN", accountId: null, revision: 2,
   });
+  act(() => result.current.openModManager(undefined, "Steam"));
+  expect(result.current.settings.tab).toBe("mod-processing:library:Steam");
+  act(() => result.current.openModManager());
+  expect(result.current.settings.tab).toBe("mod-processing");
 });
