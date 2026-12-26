@@ -86,13 +86,14 @@ export function useLaunchEvents(_config: GlobalConfig | null, optionalFeaturesAv
     };
   }, [optionalFeaturesAvailable]);
 
+  const retryFailed = useLaunch(state => state.retryFailed);
   useEffect(() => {
     if (!launching && results.length > 0) {
-      if (retainLaunchFailures && results.some(result => !result.success)) return;
+      if (retryFailed || (retainLaunchFailures && results.some(result => !result.success))) return;
       const t = setTimeout(() => resetLaunch(), 5000);
       return () => clearTimeout(t);
     }
-  }, [launching, results, resetLaunch, retainLaunchFailures]);
+  }, [launching, results, resetLaunch, retainLaunchFailures, retryFailed]);
 
 
 }

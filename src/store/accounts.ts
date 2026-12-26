@@ -4,10 +4,19 @@ import type { AccountMeta, WindowPositionPreset } from "./types";
 import type { InternationalAccountRegion } from "../utils/regionPaths";
 import { showToast } from "../components/ui/Toast";
 
+export interface AccountListing {
+  accounts: AccountMeta[];
+  skipped: number;
+}
+
+// Mutation errors are independent: a failed rename must never look like a failed catalog read.
+export type AccountReadIssue = "unavailable" | { skipped: number };
+
 interface AccountsState {
   accounts: AccountMeta[];
   loading: boolean;
   error: string | null;
+  readIssue: AccountReadIssue | null;
 
   loadAccounts: () => Promise<void>;
   createAccount: (nickname: string, authMode?: string, region?: string, token?: string, language?: string, voicelanguage?: string, allowPendingToken?: boolean, steamLogin?: string, steamPassword?: string) => Promise<string>;
@@ -29,18 +38,20 @@ export const useAccounts = create<AccountsState>((set, get) => ({
   accounts: [],
   loading: false,
   error: null,
+  readIssue: null,
 
   loadAccounts: async () => {
     const request = ++latestAccountRead;
     const before = get().accounts;
     set({ loading: true, error: null });
     try {
-      const accounts = await invokeCommand<AccountMeta[]>("list_accounts");
+      const { accounts, skipped } = await invokeCommand<AccountListing>("list_accounts");
       if (request !== latestAccountRead) return;
-      if (get().accounts === before) set({ accounts, loading: false });
-      else set({ loading: false });
+      if (get().accounts === before) {
+        set({ accounts, loading: false, readIssue: skipped ? { skipped } : null });
+      } else set({ loading: false });
     } catch (e) {
-      if (request === latestAccountRead) set({ error: String(e), loading: false });
+      if (request === latestAccountRead) set({ error: String(e), loading: false, readIssue: "unavailable" });
     }
   },
 

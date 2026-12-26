@@ -56,7 +56,7 @@ function refreshRunning(): Promise<Set<string>> {
 }
 
 export function MiniDashboard(props: MiniDashboardProps) {
-  const { accounts } = useAccounts();
+  const { accounts, loading: accountsLoading, readIssue, loadAccounts } = useAccounts();
   const { config, saving } = useGlobalConfig();
   const launch = useLaunch();
   const english = config?.app_language === "en-US";
@@ -110,7 +110,7 @@ export function MiniDashboard(props: MiniDashboardProps) {
     && config?.installed_optional_modules?.includes("automation") === true;
 
   const resize = props.onResize;
-  const extra = (refreshError ? 24 : 0) + (availability?.issues.length ? 24 : 0);
+  const extra = (refreshError ? 24 : 0) + (availability?.issues.length ? 24 : 0) + (readIssue ? 24 : 0);
   useEffect(() => {
     if (!props.busy) resize?.(visible.length, extra);
   }, [resize, props.busy, visible.length, extra]);
@@ -261,10 +261,17 @@ export function MiniDashboard(props: MiniDashboardProps) {
         <button role="menuitem" className="mini-danger" onClick={() => fullAction(props.onKillAll)}>{copy("关闭全部…", "Close all…")}</button>
       </div>}
     {!menuOpen && <span className="mini-announcement" role="status">{footer}</span>}
+    {readIssue && <button className="mini-notice" disabled={accountsLoading} onClick={() => void loadAccounts()}>
+      <AlertCircle size={14} />
+      {readIssue === "unavailable" ? copy("账号读取失败，点击重试", "Accounts unavailable · Retry")
+        : copy(`${readIssue.skipped} 条账号记录未读取，点击重试`, `${readIssue.skipped} entries unreadable · Retry`)}
+    </button>}
     {refreshError && <button className="mini-notice" title={refreshError} onClick={() => void run(async () => { await refreshRunning(); setRefreshError(null); })}><AlertCircle size={14} />{copy("状态刷新失败，点击重试", "Status unavailable · Retry")}</button>}
     {availability && availability.issues.length > 0 && <button className="mini-notice" title={launchGroupIssueDetails(availability.issues)} onClick={() => fullAction(props.onManageGroups)}><AlertCircle size={14} />{copy("方案配置不完整，点击处理", "Scheme needs attention · Edit")}</button>}
     <div className="mini-account-list">
-      {!visible.length && <button className="mini-empty" onClick={() => fullAction(props.onAddAccount)}><Users />{copy("添加账号", "Add account")}</button>}
+      {!visible.length && !readIssue && (accountsLoading
+        ? <span role="status">{copy("正在读取账号", "Loading accounts")}</span>
+        : <button className="mini-empty" onClick={() => fullAction(props.onAddAccount)}><Users />{copy("添加账号", "Add account")}</button>)}
       {visible.map(account => {
         const needsConfig = !eligible(account);
         const progress = launch.progress[account.id];

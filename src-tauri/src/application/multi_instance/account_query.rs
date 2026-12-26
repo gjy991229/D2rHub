@@ -2,7 +2,7 @@ use crate::domain::account::AccountMeta;
 use crate::domain::config::GlobalConfig;
 use crate::error::AppError;
 
-use super::{AccountCatalog, AccountRuntimePort};
+use super::{AccountCatalog, AccountListing, AccountRuntimePort};
 
 /// Joins persisted account metadata with verified live instance state.
 ///
@@ -19,9 +19,9 @@ impl<'a> AccountQueryService<'a> {
         Self { accounts, runtime }
     }
 
-    pub fn list(&self, config: &GlobalConfig) -> Result<Vec<AccountMeta>, AppError> {
-        let mut accounts = self.accounts.list()?;
-        for account in &mut accounts {
+    pub fn list(&self, config: &GlobalConfig) -> Result<AccountListing, AppError> {
+        let mut listing = self.accounts.list()?;
+        for account in &mut listing.accounts {
             let candidate_pid = self.runtime.registered_pid(&account.id);
             let is_running = candidate_pid
                 .is_some_and(|pid| self.runtime.is_expected_game_process(config, account, pid));
@@ -38,7 +38,7 @@ impl<'a> AccountQueryService<'a> {
             account.running_pid = candidate_pid.filter(|_| is_running);
             account.token = None;
         }
-        Ok(accounts)
+        Ok(listing)
     }
 
     pub fn get(&self, account_id: &str) -> Result<AccountMeta, AppError> {
@@ -54,7 +54,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::AccountQueryService;
-    use crate::application::multi_instance::{AccountCatalog, AccountRuntimePort};
+    use crate::application::multi_instance::{AccountCatalog, AccountListing, AccountRuntimePort};
     use crate::domain::account::AccountMeta;
     use crate::domain::config::GlobalConfig;
     use crate::error::AppError;
@@ -64,16 +64,11 @@ mod tests {
     }
 
     impl AccountCatalog for FakeAccountCatalog {
-        fn list_account_ids(&self) -> Result<Vec<String>, AppError> {
-            Ok(self
-                .accounts
-                .iter()
-                .map(|account| account.id.clone())
-                .collect())
-        }
-
-        fn list(&self) -> Result<Vec<AccountMeta>, AppError> {
-            Ok(self.accounts.clone())
+        fn list(&self) -> Result<AccountListing, AppError> {
+            Ok(AccountListing {
+                accounts: self.accounts.clone(),
+                skipped: 1,
+            })
         }
 
         fn get(&self, account_id: &str) -> Result<AccountMeta, AppError> {
@@ -140,7 +135,9 @@ mod tests {
         };
         let service = AccountQueryService::new(&catalog, &runtime);
 
-        let accounts = service.list(&GlobalConfig::default()).unwrap();
+        let listing = service.list(&GlobalConfig::default()).unwrap();
+        assert_eq!(listing.skipped, 1);
+        let accounts = listing.accounts;
 
         assert!(accounts[0].is_running);
         assert_eq!(accounts[0].running_pid, Some(41));

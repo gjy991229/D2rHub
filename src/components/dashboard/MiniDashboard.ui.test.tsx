@@ -12,7 +12,7 @@ vi.mock("../../platform/tauri", () => ({ invokeCommand: vi.fn().mockResolvedValu
 
 beforeEach(() => {
   vi.mocked(invokeCommand).mockResolvedValue([]);
-  useAccounts.setState({ accounts: [] });
+  useAccounts.setState({ accounts: [], readIssue: null, loading: false });
   useGlobalConfig.setState({ config: { app_language: "en-US", launch_groups: [] } as unknown as GlobalConfig, saving: false });
   useLaunch.setState({ launching: false, progress: {}, results: [], error: null, logs: [] });
 });
@@ -23,6 +23,15 @@ function renderMini(extra: Partial<React.ComponentProps<typeof MiniDashboard>> =
     onConfigure={vi.fn()} onManageGroups={vi.fn()} onTasks={vi.fn()} onKillAll={vi.fn()}
     onAddAccount={vi.fn()} onRoomAutomation={vi.fn()} {...extra} />);
 }
+
+it("offers a retry instead of inviting users to create an account when loading failed", async () => {
+  useAccounts.setState({ readIssue: "unavailable" });
+  vi.mocked(invokeCommand).mockResolvedValue({ accounts: [], skipped: 0 });
+  renderMini();
+  expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Accounts unavailable/ }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add account" })).toBeTruthy());
+});
 
 it("navigates the mini action menu with arrows and restores its trigger on Escape", () => {
   renderMini();

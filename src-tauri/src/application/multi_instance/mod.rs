@@ -47,9 +47,9 @@ pub use leases::{
 pub use ports::{
     AccountCatalog, AccountCreationRepository, AccountDeletionCleanupPort,
     AccountDeletionTransaction, AccountGameSettingsRepository, AccountInitializationTransaction,
-    AccountModRepository, AccountNameRepository, AccountRenameTransaction, AccountRepository,
-    AccountRuntimePort, AccountSettingsPreferenceRepository, GameSettings, GameWindowIdentity,
-    GameWindowPort, InstanceStatusPort, WindowPosition,
+    AccountListing, AccountModRepository, AccountNameRepository, AccountRenameTransaction,
+    AccountRepository, AccountRuntimePort, AccountSettingsPreferenceRepository, GameSettings,
+    GameWindowIdentity, GameWindowPort, InstanceStatusPort, WindowPosition,
 };
 
 #[derive(Default)]

@@ -574,7 +574,8 @@ function installIpcMock() {
         return persistedGlobalConfig;
       }
       case "list_accounts":
-        return accounts;
+        if (params.get("accountRead") === "failed") throw new Error("模拟账号读取失败");
+        return { accounts, skipped: params.get("accountRead") === "partial" ? 2 : 0 };
       case "reorder_accounts": {
         const { orderedIds } = payload as { orderedIds: string[] };
         const ranks = new Map(orderedIds.map((id, index) => [id, index]));
