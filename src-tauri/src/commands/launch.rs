@@ -542,19 +542,15 @@ fn apply_window_settings(
         if let Some(snapshot) = &graphics.game_settings {
             settings = snapshot.clone();
         }
-        settings.insert(
-            "Screen Resolution (Windowed)".to_string(),
-            serde_json::Value::String(graphics.resolution.clone()),
-        );
-        settings.insert(
-            "Framerate Cap".to_string(),
-            serde_json::Value::Number(serde_json::Number::from(graphics.fps)),
-        );
-        if settings.contains_key("Framerate Target") {
+        if let Some((resolution, fps)) = &graphics.display {
             settings.insert(
-                "Framerate Target".to_string(),
-                serde_json::Value::Number(serde_json::Number::from(graphics.fps)),
+                "Screen Resolution (Windowed)".to_string(),
+                serde_json::Value::String(resolution.clone()),
             );
+            settings.insert("Framerate Cap".to_string(), (*fps).into());
+            if settings.contains_key("Framerate Target") {
+                settings.insert("Framerate Target".to_string(), (*fps).into());
+            }
         }
     }
     if let Some(target) = layout_target {

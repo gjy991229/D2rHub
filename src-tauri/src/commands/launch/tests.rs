@@ -169,8 +169,7 @@ fn temporary_scheme_graphics_restore_the_exact_system_settings() {
             path.clone(),
             &LaunchGraphicsOverride {
                 game_settings: None,
-                resolution: "2560x1440".to_string(),
-                fps: 144,
+                display: Some(("2560x1440".into(), 144)),
             },
         )
         .unwrap();
@@ -199,8 +198,7 @@ fn complete_scheme_settings_replace_mutable_defaults_and_restore_exact_bytes() {
             )
             .unwrap(),
         ),
-        resolution: "1920x1080".into(),
-        fps: 60,
+        display: Some(("1920x1080".into(), 60)),
     };
     {
         let _guard = apply_temporary_graphics_override_at_path(path.clone(), &graphics).unwrap();
@@ -215,14 +213,55 @@ fn complete_scheme_settings_replace_mutable_defaults_and_restore_exact_bytes() {
 }
 
 #[test]
+fn snapshot_without_display_overrides_applies_and_restores_account_defaults() {
+    let root = temp_dir("snapshot_without_display");
+    let path = root.join("Settings.json");
+    let original = br#"{"Master Volume":10,"Texture Quality":0}"#;
+    std::fs::write(&path, original).unwrap();
+    let mut account = AccountMeta::new("acount1");
+    account.region = Some("NA".into());
+    account.has_customized_settings = true;
+    let plan = |settings: serde_json::Value| {
+        let entry = serde_json::from_value(serde_json::json!({
+            "account_id": account.id,
+            "overrides": {
+                "mod_args": "",
+                "snapshot": { "region": "NA", "game_settings": settings }
+            }
+        }))
+        .unwrap();
+        super::LaunchBatchPlan::from_request(None, Some(vec![entry])).unwrap()
+    };
+    let (default, graphics) = plan(serde_json::json!({}))
+        .apply_for(&account.id, account.clone(), false)
+        .unwrap();
+    assert!(default.has_customized_settings);
+    assert!(graphics.is_none());
+    let snapshot = serde_json::json!({"Master Volume":80, "Texture Quality":3});
+    let (effective, graphics) = plan(snapshot.clone())
+        .apply_for(&account.id, account.clone(), false)
+        .unwrap();
+    assert!(!effective.has_customized_settings);
+    let graphics = graphics.unwrap();
+    assert!(graphics.display.is_none());
+    {
+        let _guard = apply_temporary_graphics_override_at_path(path.clone(), &graphics).unwrap();
+        let temporary: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(temporary, snapshot);
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn layout_game_resolution_is_temporary_and_preserves_fps_intent() {
     let root = temp_dir("layout_window_settings");
     let path = root.join("Settings.json");
     let original = br#"{"Window Mode":1,"Screen Resolution (Windowed)":"2560x1440","Framerate Cap":75,"VSync":true}"#;
     let graphics = LaunchGraphicsOverride {
         game_settings: None,
-        resolution: "3840x2160".into(),
-        fps: 144,
+        display: Some(("3840x2160".into(), 144)),
     };
     let rect = crate::domain::window_layout::LayoutRect {
         x: -1600,

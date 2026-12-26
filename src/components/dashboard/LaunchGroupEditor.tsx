@@ -135,6 +135,12 @@ export function LaunchGroupEditor({ launchGroups: controller, modCapsulePool, on
           {draft.members.map((member, index) => {
             const account = accounts.find(account => account.id === member.account_id), snapshot = member.snapshot;
             const update = (patch: Partial<typeof member>) => controller.updateMember(member.account_id, patch);
+            const savedResolution = snapshot?.game_settings["Screen Resolution (Windowed)"];
+            const savedFps = snapshot?.game_settings["Framerate Cap"];
+            const resolution = member.resolution ?? (typeof savedResolution === "string" ? savedResolution : null);
+            const fps = member.fps ?? (typeof savedFps === "number" ? savedFps : null);
+            const setResolution = (value: string) => update({ resolution: value, fps: fps ?? 30, graphics_configured: true });
+            const setFps = (value: number) => update({ fps: value, resolution: resolution ?? "1280x720", graphics_configured: true });
             const layoutIndex = savedLayout?.windows.findIndex(slot => layoutAccount(slot) === member.account_id) ?? -1;
             const layoutSlot = savedLayout?.windows[layoutIndex];
             const edition = modCapsulePool?.accounts.find(account => account.account_id === member.account_id)?.edition;
@@ -147,8 +153,8 @@ export function LaunchGroupEditor({ launchGroups: controller, modCapsulePool, on
               </div>
               <div className="scheme-fields">
                 <label>Mod<select value={member.mod_args ?? ""} onChange={event => update({ mod_args: event.target.value })}><option value="">不使用 Mod</option>{member.mod_args && !mods.some(mod => mod.launch_arguments === member.mod_args) && <option value={member.mod_args}>{member.mod_args}</option>}{mods.map(mod => <option key={mod.id} value={mod.launch_arguments}>{mod.name}</option>)}</select></label>
-                <label>分辨率{layoutSlot ? <span className="scheme-note" data-i18n-skip>{en ? `Scheme layout · Slot ${layoutIndex + 1}` : `方案布局 · 位置 ${layoutIndex + 1}`}<br/>{layoutSlot.width} × {layoutSlot.height}</span> : <input aria-label={`${name(member.account_id)} 分辨率`} value={member.resolution ?? ""} placeholder="1920x1080" disabled={!snapshot} onChange={event => update({ resolution: event.target.value, fps: member.fps ?? 30, graphics_configured: true })}/>}</label>
-                <label>FPS（0 为不限）<input type="number" min={0} max={500} disabled={!snapshot} value={member.fps ?? ""} placeholder={en ? "Game default" : "游戏默认"} onChange={event => update({ fps: Number(event.target.value), resolution: member.resolution ?? "1280x720", graphics_configured: true })}/></label>
+                <label>分辨率{layoutSlot ? <span className="scheme-note" data-i18n-skip>{en ? `Scheme layout · Slot ${layoutIndex + 1}` : `方案布局 · 位置 ${layoutIndex + 1}`}<br/>{layoutSlot.width} × {layoutSlot.height}</span> : <input aria-label={`${name(member.account_id)} 分辨率`} value={resolution ?? ""} placeholder="1920x1080" disabled={!snapshot} onChange={event => setResolution(event.target.value)}/>}</label>
+                <label>FPS（0 为不限）<input type="number" min={0} max={500} disabled={!snapshot} value={fps ?? ""} placeholder={en ? "Game default" : "游戏默认"} onChange={event => setFps(Number(event.target.value))}/></label>
               </div>
               {!snapshot ? <p className="scheme-note">正在读取账号默认设置…</p> : <details><summary>位置、语言与启动参数</summary><div className="scheme-fields">
                 <label>位置<select disabled={!!layoutSlot} value={snapshot.position ? member.position_preset_id ?? "snapshot" : ""} onChange={event => { const position = account?.position_presets?.find(position => position.id === event.target.value); update({ position_preset_id: position?.id ?? null, snapshot: { ...snapshot, position: position ? [position.x, position.y] : null } }); }}><option value="">不指定位置</option>{snapshot.position && <option value={member.position_preset_id ?? "snapshot"}>已保存位置（{snapshot.position.join(", ")}）</option>}{account?.position_presets?.filter(position => position.id !== member.position_preset_id).map(position => <option key={position.id} value={position.id}>{position.name}</option>)}</select></label>
@@ -164,9 +170,9 @@ export function LaunchGroupEditor({ launchGroups: controller, modCapsulePool, on
                 void invokeCommand<Record<string, unknown>>("get_account_settings", { accountId: member.account_id, defaultsOnly: true })
                   .then(settings => { if (!Object.keys(settings).length) throw new Error("账号游戏设置为空"); update({ snapshot: { ...snapshot, game_settings: settings } }); })
                   .catch(error => showToast("error", `读取账号设置失败：${error}`)).finally(() => setLayoutBusy(false));
-              }}/>覆盖账号游戏设置</label>{Object.keys(snapshot.game_settings).length > 0 && <details><summary>独立游戏设置</summary>{[...(!layoutSlot ? [DisplaySection] : []), GraphicsSection, AudioSection, GameplaySection, AutomapSection].map((Section, sectionIndex) => <Section key={sectionIndex} settings={{ ...snapshot.game_settings, "Screen Resolution (Windowed)": member.resolution, "Framerate Cap": member.fps }} update={(key, value) => {
-                if (key === "Screen Resolution (Windowed)") update({ resolution: String(value) });
-                else if (key === "Framerate Cap" || key === "Framerate Target") update({ fps: Number(value) });
+              }}/>覆盖账号游戏设置</label>{Object.keys(snapshot.game_settings).length > 0 && <details><summary>独立游戏设置</summary>{[...(!layoutSlot ? [DisplaySection] : []), GraphicsSection, AudioSection, GameplaySection, AutomapSection].map((Section, sectionIndex) => <Section key={sectionIndex} settings={{ ...snapshot.game_settings, "Screen Resolution (Windowed)": resolution, "Framerate Cap": fps }} update={(key, value) => {
+                if (key === "Screen Resolution (Windowed)") setResolution(String(value));
+                else if (key === "Framerate Cap" || key === "Framerate Target") setFps(Number(value));
                 else update({ snapshot: { ...snapshot, game_settings: { ...snapshot.game_settings, [key]: value } } });
               }}/>)}</details>}</>}
             </section>;

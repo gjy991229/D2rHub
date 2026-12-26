@@ -159,6 +159,29 @@ describe("independent launch scheme drafts", () => {
     }));
   });
 
+  it("can save a settings-only override on a scheme created without Settings.json", async () => {
+    const saved: LaunchGroup = { ...scheme, account_ids: ["a"], members: [{
+      account_id: "a", mod_args: "", graphics_configured: false, resolution: null, fps: null,
+      snapshot: { game_settings: {}, position: null, region: "KR", language: null, voicelanguage: null },
+    }] };
+    function EditorHarness() {
+      const controller = useLaunchGroupController();
+      return <><button onClick={() => controller.edit(saved)}>打开方案</button><LaunchGroupEditor launchGroups={controller} /></>;
+    }
+    render(<EditorHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "打开方案" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "覆盖账号游戏设置" }));
+    fireEvent.click(await screen.findByText("独立游戏设置"));
+    expect((screen.getByRole("textbox", { name: "a 分辨率" }) as HTMLInputElement).value).toBe("1920x1080");
+    expect((screen.getByRole("spinbutton", { name: /FPS/ }) as HTMLInputElement).value).toBe("60");
+    fireEvent.change(screen.getByRole("slider", { name: "音效音量" }), { target: { value: "37" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存方案" }));
+    await waitFor(() => expect(mutatingCalls()).toMatchObject([
+      ["save_launch_scheme", { scheme: { members: [{ account_id: "a", graphics_configured: false,
+        resolution: null, fps: null, snapshot: { game_settings: { "Master Volume": 37, "Framerate Cap": 60 } } }] } }],
+    ]));
+  });
+
   it("clears role references when removing an account without touching public settings", async () => {
     const { result } = renderHook(() => useLaunchGroupController());
     await act(async () => result.current.edit(scheme));

@@ -33,8 +33,8 @@ pub struct LaunchAccountEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchGraphicsOverride {
     pub game_settings: Option<serde_json::Map<String, serde_json::Value>>,
-    pub resolution: String,
-    pub fps: u32,
+    /// A complete settings snapshot can be applied without a display override.
+    pub display: Option<(String, u32)>,
 }
 
 /// Validated shape of either a default-account launch or a launch-plan run.
@@ -126,8 +126,8 @@ impl LaunchBatchPlan {
 pub fn validate_graphics_override(
     overrides: &LaunchAccountOverrides,
 ) -> Result<Option<LaunchGraphicsOverride>, AppError> {
-    match (overrides.resolution.as_deref(), overrides.fps) {
-        (None, None) => Ok(None),
+    let display = match (overrides.resolution.as_deref(), overrides.fps) {
+        (None, None) => None,
         (Some(resolution), Some(fps)) => {
             let resolution = resolution.trim();
             let Some((width, height)) = resolution.split_once('x') else {
@@ -151,20 +151,25 @@ pub fn validate_graphics_override(
                     "方案 FPS 必须在 0 到 500 之间".to_string(),
                 ));
             }
-            Ok(Some(LaunchGraphicsOverride {
-                game_settings: overrides
-                    .snapshot
-                    .as_ref()
-                    .filter(|snapshot| !snapshot.game_settings.is_empty())
-                    .map(|snapshot| snapshot.game_settings.clone()),
-                resolution: resolution.to_string(),
-                fps,
-            }))
+            Some((resolution.to_string(), fps))
         }
-        _ => Err(AppError::ConfigReadError(
-            "方案分辨率与 FPS 必须同时配置".to_string(),
-        )),
-    }
+        _ => {
+            return Err(AppError::ConfigReadError(
+                "方案分辨率与 FPS 必须同时配置".to_string(),
+            ))
+        }
+    };
+    let game_settings = overrides
+        .snapshot
+        .as_ref()
+        .filter(|snapshot| !snapshot.game_settings.is_empty())
+        .map(|snapshot| snapshot.game_settings.clone());
+    Ok(
+        (display.is_some() || game_settings.is_some()).then_some(LaunchGraphicsOverride {
+            game_settings,
+            display,
+        }),
+    )
 }
 
 fn apply_account_overrides(
@@ -376,7 +381,7 @@ mod tests {
             (effective.window_x, effective.window_y),
             (Some(120), Some(240))
         );
-        assert_eq!(graphics.unwrap().resolution, "1920x1080");
+        assert_eq!(graphics.unwrap().display, Some(("1920x1080".into(), 144)));
         assert!(!plan.should_persist_position_changes_for("acount1", &effective));
     }
 
