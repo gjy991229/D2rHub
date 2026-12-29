@@ -81,11 +81,15 @@ pub(crate) struct GeneratorReport {
 pub enum NavMode {
     Full,
     Map,
+    MapWalk,
     Head,
     Feet,
     Off,
 }
 impl NavMode {
+    pub(crate) fn minimap_only(self) -> bool {
+        matches!(self, Self::Map | Self::MapWalk)
+    }
     pub(crate) fn version(self, fingerprint: &str) -> Option<&str> {
         fingerprint
             .strip_suffix(&format!("-zhCN-{self:?}"))
@@ -95,13 +99,14 @@ impl NavMode {
         match self {
             Self::Full => "d2rnav_full",
             Self::Map => "d2rnav_map",
+            Self::MapWalk => "d2rnav_mapwalk",
             Self::Head => "d2rnav_head",
             Self::Feet => "d2rnav_feet",
             Self::Off => "",
         }
     }
     pub(crate) fn from_id(id: &str) -> Option<Self> {
-        [Self::Full, Self::Map, Self::Head, Self::Feet]
+        [Self::Full, Self::Map, Self::MapWalk, Self::Head, Self::Feet]
             .into_iter()
             .find(|mode| mode.id() == id)
     }

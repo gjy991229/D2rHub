@@ -84,7 +84,7 @@ fn unpack(
     Ok((stage, dir))
 }
 
-// Only newly prepared Map outputs must be free of the other modes' overlays.
+// Only newly prepared minimap-only outputs must be free of the other modes' overlays.
 // A legacy installation remains usable while awaiting a manual update.
 pub(super) fn validate_map_output(dir: &Path, name: &str) -> Result<(), String> {
     let root = dir.join(format!("{name}.mpq/data"));
@@ -129,7 +129,7 @@ pub(super) fn validate(
             return Err(format!("缺少导航着色器 {file}"));
         }
     }
-    if mode != NavMode::Map {
+    if !mode.minimap_only() {
         for file in [
             "global/ui/layouts/d2rnavoverlayhd.json",
             "global/ui/layouts/hudpanelhd.json",
@@ -231,7 +231,13 @@ mod tests {
     #[test]
     fn only_pinned_navigation_mirrors_are_accepted() {
         use nav_catalog::pinned;
-        for mode in [NavMode::Full, NavMode::Map, NavMode::Head, NavMode::Feet] {
+        for mode in [
+            NavMode::Full,
+            NavMode::Map,
+            NavMode::MapWalk,
+            NavMode::Head,
+            NavMode::Feet,
+        ] {
             let mut p = nav_catalog::payload(&format!("{mode:?}"));
             assert!(pinned(&p));
             p.mirrors[0].url.push_str(".other");
@@ -245,7 +251,13 @@ mod tests {
             {"id":"d2rnav_full","recipe_version":1,"fingerprint":"4.0.0-zhCN-Full"},
             {"id":"party_loot","recipe_version":4,"fingerprint":crate::domain::mod_processing::PARTY_LOOT_FINGERPRINT}
         ]});
-        for mode in [NavMode::Off, NavMode::Map, NavMode::Head, NavMode::Feet] {
+        for mode in [
+            NavMode::Off,
+            NavMode::Map,
+            NavMode::MapWalk,
+            NavMode::Head,
+            NavMode::Feet,
+        ] {
             let requested = RequestedFeatureGroups::with_navigation(
                 Some(false),
                 None,
@@ -280,6 +292,7 @@ mod tests {
             (NavMode::Head, "LiteHub"),
             (NavMode::Feet, "jcy"),
             (NavMode::Map, "NullHub"),
+            (NavMode::MapWalk, "NullHub"),
         ] {
             let label = format!("{mode:?}");
             let asset = nav_catalog::payload(&label);
@@ -358,15 +371,33 @@ mod tests {
                 assert_eq!(report.feature_groups.len(), 9);
             }
             let data = stage.path().join("NavTest/NavTest.mpq/data");
+            if mode.minimap_only() {
+                let original = game
+                    .join("mods")
+                    .join(source)
+                    .join(format!("{source}.mpq/data"));
+                for icon in ["units.sprite", "units.lowend.sprite"] {
+                    let rel = Path::new("hd/global/ui/automap").join(icon);
+                    let mut expected = original.join(&rel);
+                    if !expected.is_file() {
+                        expected = dir.join("data").join(&rel);
+                    }
+                    assert_eq!(
+                        downloads::digest(&data.join(&rel)).unwrap(),
+                        downloads::digest(&expected).unwrap(),
+                        "{source} {label} {icon}"
+                    );
+                }
+            }
             for layout in ["hudpanelhd.json", "controller/hudpanelhd.json"] {
                 let path = data.join("global/ui/layouts").join(layout);
-                if mode == NavMode::Map && !path.exists() {
+                if mode.minimap_only() && !path.exists() {
                     continue;
                 }
                 let hud = std::fs::read_to_string(path).unwrap();
                 assert_eq!(
                     hud.matches("NavWatchFullLayer").count(),
-                    usize::from(mode != NavMode::Map),
+                    usize::from(!mode.minimap_only()),
                     "{source} {label} {layout}"
                 );
             }

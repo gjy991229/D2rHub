@@ -8,7 +8,7 @@ import {
 } from "./featureContract";
 
 describe("audio feature group truth", () => {
-  it.each(["Full", "Map", "Head", "Feet"] as const)("supports standalone navigation %s", navMode => {
+  it.each(["Full", "Map", "MapWalk", "Head", "Feet"] as const)("supports standalone navigation %s", navMode => {
     const selection = { includeAudioTelemetry: false, includeRoomTools: false, includeAutoExitOnDeath: false, navMode };
     const installed = ["d2rnav_" + navMode.toLowerCase()];
     expect(hasSelectedAudioModFeature(selection)).toBe(true);

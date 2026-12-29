@@ -19,7 +19,10 @@ def verify_prepared():
 
 
 def check_compatibility():
-    if 'jcy_inventory_preset_v1' not in verify_prepared()['capabilities']:
+    capabilities = verify_prepared()['capabilities']
+    if 'd2rnav_mapwalk_v1' not in capabilities:
+        raise RuntimeError('Bundled processor does not support MapWalk. Update d2r-audio-mod.')
+    if 'jcy_inventory_preset_v1' not in capabilities:
         raise RuntimeError(
             'Bundled processor does not support external JCY presets; '
             'update the processor source checkout before building an installer'

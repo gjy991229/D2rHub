@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MODES: [&str; 4] = ["Full", "Map", "Head", "Feet"];
+const MODES: [&str; 5] = ["Full", "Map", "MapWalk", "Head", "Feet"];
 const REPOS: [(&str, &str, &str); 2] = [
     (
         "github",
@@ -184,21 +184,21 @@ mod tests {
     use super::*;
     #[test]
     fn complete_release_required() {
-        let names = MODES.map(|mode| format!("D2RNav-4.3.0-zhCN-{mode}.zip"));
-        let meta = serde_json::json!({"tag_name":"v4.3.0","assets":names.iter().map(|n|serde_json::json!({"name":n})).collect::<Vec<_>>()});
+        let names = MODES.map(|mode| format!("D2RNav-4.5.1-zhCN-{mode}.zip"));
+        let meta = serde_json::json!({"tag_name":"v4.5.1","assets":names.iter().map(|n|serde_json::json!({"name":n})).collect::<Vec<_>>()});
         let sums = names
             .iter()
             .map(|n| format!("{}  {n}\n", "a".repeat(64)))
             .collect::<String>();
         assert_eq!(
-            release(&meta, &sums).unwrap().payload("Map").version,
-            "4.3.0"
+            release(&meta, &sums).unwrap().payload("MapWalk").version,
+            "4.5.1"
         );
         assert!(release(&meta, sums.lines().next().unwrap()).is_none());
         assert!(release(&meta, &sums.repeat(2)).is_none());
         assert!(release(&meta, &sums.replace("aaaa", "xxxx")).is_none());
         assert!(release(
-            &serde_json::json!({"tag_name":"v4.3.0-beta.1","assets":meta["assets"]}),
+            &serde_json::json!({"tag_name":"v4.5.1-beta.1","assets":meta["assets"]}),
             &sums
         )
         .is_none());

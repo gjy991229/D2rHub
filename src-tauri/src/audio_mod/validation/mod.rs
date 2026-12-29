@@ -923,7 +923,8 @@ pub(super) fn validate_generator_output(
     if validated
         .feature_groups
         .iter()
-        .any(|g| g.id == super::NavMode::Map.id())
+        .filter_map(|g| super::NavMode::from_id(&g.id))
+        .any(super::NavMode::minimap_only)
     {
         super::nav_resource::validate_map_output(&validated.directory, &report.mod_name)?;
     }

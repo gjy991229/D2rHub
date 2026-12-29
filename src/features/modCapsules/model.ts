@@ -21,6 +21,7 @@ export const HOSTILE_RESTART_CAPSULE_FEATURE = "hostile_auto_restart";
 const FEATURE_LABELS: Record<string, readonly [string, string]> = {
   d2rnav_full: ["全屏导航", "Full-screen navigation"],
   d2rnav_map: ["小地图导航", "Minimap navigation"],
+  d2rnav_mapwalk: ["小地图步行导航", "Minimap walking navigation"],
   d2rnav_head: ["头顶导航", "Overhead navigation"],
   d2rnav_feet: ["脚下导航", "Navigation at feet"],
   [AUDIO_TELEMETRY_CAPSULE_FEATURE]: ["声纹识别", "Audio recognition"],

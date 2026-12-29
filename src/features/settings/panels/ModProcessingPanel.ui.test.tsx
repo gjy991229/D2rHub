@@ -41,10 +41,10 @@ describe("ModProcessingPanel", () => {
     render(<ModProcessingPanel workflow={workflow} />);
     const select = await screen.findByRole("combobox", { name: /导航模式/ });
     expect((select as HTMLSelectElement).value).toBe("Full");
-    expect(Array.from((select as HTMLSelectElement).options, item => item.value)).toEqual(["Full", "Map", "Head", "Feet"]);
-    await userEvent.selectOptions(select, "Map");
-    expect(workflow.actions.changeFeatures).toHaveBeenCalledWith({ navMode: "Map" });
-    const switched = workflowFixture({ state, draft: { recipe, origin: "library", features: { ...initialModFeatures("library"), navMode: "Map" } } });
+    expect(Array.from((select as HTMLSelectElement).options, item => item.value)).toEqual(["Full", "Map", "MapWalk", "Head", "Feet"]);
+    await userEvent.selectOptions(select, "MapWalk");
+    expect(workflow.actions.changeFeatures).toHaveBeenCalledWith({ navMode: "MapWalk" });
+    const switched = workflowFixture({ state, draft: { recipe, origin: "library", features: { ...initialModFeatures("library"), navMode: "MapWalk" } } });
     expect(switched.analysis?.updating).toBe(true);
   });
 

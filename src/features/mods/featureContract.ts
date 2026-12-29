@@ -16,10 +16,11 @@ export interface AudioModPrepareResult {
   feature_groups: AudioModFeatureGroup[];
 }
 
-export const navigationModes = ["Full", "Map", "Head", "Feet"] as const;
+export const navigationModes = ["Full", "Map", "MapWalk", "Head", "Feet"] as const;
 export type NavMode = typeof navigationModes[number] | "Off";
 const navigationLabels: Record<NavMode, readonly [string, string]> = {
   Full: ["全屏", "Full screen"], Map: ["小地图", "Minimap"],
+  MapWalk: ["小地图 · 步行", "Minimap · Walking"],
   Head: ["头顶", "Above character"], Feet: ["脚下", "At feet"], Off: ["关闭", "Off"],
 };
 export function navigationModeLabel(mode: NavMode, en: boolean) {
