@@ -92,8 +92,6 @@ pub(super) fn validate_map_output(dir: &Path, name: &str) -> Result<(), String> 
         "global/ui/layouts/d2rnavoverlayhd.json",
         "hd/global/ui/panel/hud_02/navwatch_full.sprite",
         "hd/global/ui/panel/hud_02/navwatch_full.lowend.sprite",
-        "hd/global/ui/automap/units.sprite",
-        "hd/global/ui/automap/units.lowend.sprite",
     ] {
         if root.join(rel).try_exists().map_err(|e| e.to_string())? {
             return Err(format!("小地图模式仍有冲突资源 {rel}，请检查加工器"));
@@ -157,12 +155,27 @@ mod tests {
         )
         .unwrap();
         let dir = stage.path().join("Test");
-        let layouts = dir.join("Test.mpq/data/global/ui/layouts");
+        let data = dir.join("Test.mpq/data");
+        let layouts = data.join("global/ui/layouts");
         std::fs::create_dir_all(&layouts).unwrap();
         std::fs::write(layouts.join("hudpanelhd.json"), b"custom hud").unwrap();
+        let automap = data.join("hd/global/ui/automap");
+        std::fs::create_dir_all(&automap).unwrap();
+        for icon in ["units.sprite", "units.lowend.sprite"] {
+            std::fs::write(automap.join(icon), b"unit icons").unwrap();
+        }
         validate_map_output(&dir, "Test").unwrap();
-        std::fs::write(layouts.join("d2rnavoverlayhd.json"), b"old layer").unwrap();
-        assert!(validate_map_output(&dir, "Test").is_err());
+        for rel in [
+            "global/ui/layouts/d2rnavoverlayhd.json",
+            "hd/global/ui/panel/hud_02/navwatch_full.sprite",
+            "hd/global/ui/panel/hud_02/navwatch_full.lowend.sprite",
+        ] {
+            let path = data.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"old layer").unwrap();
+            assert!(validate_map_output(&dir, "Test").unwrap_err().contains(rel));
+            std::fs::remove_file(path).unwrap();
+        }
     }
     #[test]
     fn unpack_ignores_missing_or_unreadable_game_build() {
