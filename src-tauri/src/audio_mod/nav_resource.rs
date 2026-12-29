@@ -372,19 +372,11 @@ mod tests {
             }
             let data = stage.path().join("NavTest/NavTest.mpq/data");
             if mode.minimap_only() {
-                let original = game
-                    .join("mods")
-                    .join(source)
-                    .join(format!("{source}.mpq/data"));
                 for icon in ["units.sprite", "units.lowend.sprite"] {
                     let rel = Path::new("hd/global/ui/automap").join(icon);
-                    let mut expected = original.join(&rel);
-                    if !expected.is_file() {
-                        expected = dir.join("data").join(&rel);
-                    }
                     assert_eq!(
                         downloads::digest(&data.join(&rel)).unwrap(),
-                        downloads::digest(&expected).unwrap(),
+                        downloads::digest(&dir.join("data").join(&rel)).unwrap(),
                         "{source} {label} {icon}"
                     );
                 }
