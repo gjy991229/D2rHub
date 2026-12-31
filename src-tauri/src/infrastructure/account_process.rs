@@ -19,23 +19,66 @@ pub(crate) fn terminate_verified(
 }
 
 #[cfg(target_os = "windows")]
+fn image_path(handle: windows::Win32::Foundation::HANDLE) -> Result<std::path::PathBuf, String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::PWSTR;
+    use windows::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
+
+    let mut image = vec![0u16; 32768];
+    let mut length = image.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(image.as_mut_ptr()),
+            &mut length,
+        )
+    }
+    .map_err(|e| e.to_string())?;
+    if length == 0 {
+        return Err("进程路径为空".into());
+    }
+    Ok(std::ffi::OsString::from_wide(&image[..length as usize]).into())
+}
+
+// An exited process invalidates the snapshot. The caller must enumerate again.
+#[cfg(target_os = "windows")]
+pub(crate) fn live_image_path(pid: u32) -> Result<std::path::PathBuf, String> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE,
+        },
+    };
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            false,
+            pid,
+        )
+    }
+    .map_err(|e| e.to_string())?;
+    let _owned = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+    match unsafe { WaitForSingleObject(handle, 0) } {
+        WAIT_OBJECT_0 => Err("进程已退出".into()),
+        WAIT_TIMEOUT => image_path(handle),
+        _ => Err("无法确认进程状态".into()),
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn terminate_matching(
     pid: u32,
     matches: impl FnOnce(&std::path::Path) -> bool,
 ) -> Result<(), String> {
-    use std::os::windows::{
-        ffi::OsStringExt,
-        io::{AsRawHandle, FromRawHandle},
-    };
-    use windows::{
-        core::PWSTR,
-        Win32::{
-            Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
-            System::Threading::{
-                OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
-                PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-                PROCESS_TERMINATE,
-            },
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows::Win32::{
+        Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{
+            OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
         },
     };
     let raw = unsafe {
@@ -51,18 +94,7 @@ pub(crate) fn terminate_matching(
     if unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0 {
         return Ok(());
     }
-    let mut image = vec![0u16; 32768];
-    let mut length = image.len() as u32;
-    unsafe {
-        QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_WIN32,
-            PWSTR(image.as_mut_ptr()),
-            &mut length,
-        )
-    }
-    .map_err(|e| e.to_string())?;
-    let actual = std::path::PathBuf::from(std::ffi::OsString::from_wide(&image[..length as usize]));
+    let actual = image_path(handle)?;
     if !matches(&actual) {
         return Err("进程身份不匹配，未执行关闭".into());
     }

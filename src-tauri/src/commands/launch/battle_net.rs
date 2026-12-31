@@ -793,12 +793,8 @@ pub(super) async fn launch_bnet_game(
 
         let scope = processes.clone();
         let scan = tokio::task::spawn_blocking(move || {
-            if sys.refresh_processes(sysinfo::ProcessesToUpdate::All) == 0 {
-                return Err("无法确认战网进程状态".to_owned());
-            }
-
+            let bnet_count = scope.refresh_clients(&mut sys)?.len();
             let mut agent_pids = Vec::new();
-            let mut bnet_count = 0;
             let mut d2r_games = Vec::new();
 
             for (pid, proc) in sys.processes() {
@@ -807,9 +803,6 @@ pub(super) async fn launch_bnet_game(
                     && proc.exe().is_some_and(|p| scope.is_agent(p))
                 {
                     agent_pids.push(pid.as_u32());
-                } else if name.eq_ignore_ascii_case("Battle.net.exe") {
-                    scope.check_client(proc.exe())?;
-                    bnet_count += 1;
                 } else if name.eq_ignore_ascii_case("D2R.exe") {
                     d2r_games.push((pid.as_u32(), proc.exe().map(Path::to_path_buf)));
                 }

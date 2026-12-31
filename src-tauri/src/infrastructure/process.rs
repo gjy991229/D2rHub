@@ -1,6 +1,36 @@
 use crate::launch_context::paths_have_same_identity;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+
+#[derive(Debug)]
+enum ScanError {
+    Unconfirmed(u32, String),
+    Stop(String),
+}
+
+fn retry_client_scan(
+    mut scan: impl FnMut() -> Result<Vec<u32>, ScanError>,
+    delay: Duration,
+) -> Result<Vec<u32>, String> {
+    let mut retries = 4;
+    loop {
+        match scan() {
+            Ok(clients) => return Ok(clients),
+            Err(ScanError::Stop(error)) => return Err(error),
+            Err(ScanError::Unconfirmed(pid, reason)) if retries == 0 => {
+                log::warn!("战网客户端路径复核失败，PID {pid}，{reason}");
+                return Err(format!(
+                    "多次检查仍无法确认战网客户端路径（PID {pid}），请关闭战网后重试"
+                ));
+            }
+            Err(ScanError::Unconfirmed(..)) => {
+                retries -= 1;
+                std::thread::sleep(delay);
+            }
+        }
+    }
+}
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -74,23 +104,61 @@ impl BattleNetProcesses {
         terminate(pid, |path| self.is_agent(path))
     }
 
-    pub(crate) fn close(&self) -> Result<(), String> {
-        use std::time::{Duration, Instant};
-        use sysinfo::{ProcessesToUpdate, System};
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut system = System::new();
-        loop {
-            if system.refresh_processes(ProcessesToUpdate::All) == 0 {
-                return Err("无法获取进程列表，已停止操作".into());
+    fn validate_clients<'a>(
+        &self,
+        clients: impl Iterator<Item = (u32, Option<&'a Path>)>,
+        probe: impl Fn(u32) -> Result<PathBuf, String>,
+    ) -> Result<Vec<u32>, ScanError> {
+        let mut verified = Vec::new();
+        let mut pending = None;
+        for (pid, path) in clients {
+            // sysinfo can cache an empty image path when a process is starting or exiting.
+            match path.filter(|p| !p.as_os_str().is_empty()) {
+                Some(path) => self.check_client(Some(path)),
+                None => match probe(pid) {
+                    Ok(path) => self.check_client(Some(&path)),
+                    Err(reason) => {
+                        // Still check every other client. A known conflict is always terminal.
+                        pending = Some(ScanError::Unconfirmed(pid, reason));
+                        continue;
+                    }
+                },
             }
+            .map_err(ScanError::Stop)?;
+            verified.push(pid);
+        }
+        match pending {
+            Some(error) => Err(error),
+            None => Ok(verified),
+        }
+    }
+
+    pub(crate) fn refresh_clients(&self, system: &mut sysinfo::System) -> Result<Vec<u32>, String> {
+        retry_client_scan(
+            || {
+                if system.refresh_processes(sysinfo::ProcessesToUpdate::All) == 0 {
+                    return Err(ScanError::Stop("无法确认战网进程状态".into()));
+                }
+                let clients = system
+                    .processes()
+                    .values()
+                    .filter(|p| p.name().eq_ignore_ascii_case("Battle.net.exe"))
+                    .map(|p| (p.pid().as_u32(), p.exe()));
+                self.validate_clients(clients, live_image_path)
+            },
+            Duration::from_millis(100),
+        )
+    }
+
+    pub(crate) fn close(&self) -> Result<(), String> {
+        use std::time::Instant;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut system = sysinfo::System::new();
+        loop {
+            let clients = self.refresh_clients(&mut system)?;
             let mut agents = Vec::new();
-            let mut clients = Vec::new();
             for process in system.processes().values() {
-                let name = process.name();
-                if name.eq_ignore_ascii_case("Battle.net.exe") {
-                    self.check_client(process.exe())?;
-                    clients.push(process.pid().as_u32());
-                } else if name.eq_ignore_ascii_case("Agent.exe")
+                if process.name().eq_ignore_ascii_case("Agent.exe")
                     && process.exe().is_some_and(|p| self.is_agent(p))
                 {
                     agents.push(process.pid().as_u32());
@@ -114,18 +182,7 @@ impl BattleNetProcesses {
     }
 
     pub(crate) fn count_clients(&self) -> Result<usize, String> {
-        let mut system = sysinfo::System::new();
-        if system.refresh_processes(sysinfo::ProcessesToUpdate::All) == 0 {
-            return Err("无法确认战网进程状态".into());
-        }
-        let mut count = 0;
-        for process in system.processes().values() {
-            if process.name().eq_ignore_ascii_case("Battle.net.exe") {
-                self.check_client(process.exe())?;
-                count += 1;
-            }
-        }
-        Ok(count)
+        Ok(self.refresh_clients(&mut sysinfo::System::new())?.len())
     }
 
     // Snapshot staging can take seconds. Check again just before reading the shared registry.
@@ -141,13 +198,17 @@ impl BattleNetProcesses {
         if path.is_some_and(|p| paths_have_same_identity(p, &self.client)) {
             Ok(())
         } else {
-            Err("检测到其他或路径不明的战网客户端，请关闭后重试".into())
+            Err("检测到与配置路径不符的战网客户端，请关闭后重试".into())
         }
     }
 }
 
 #[cfg(windows)]
-use super::account_process::terminate_matching as terminate;
+use super::account_process::{live_image_path, terminate_matching as terminate};
+#[cfg(not(windows))]
+fn live_image_path(_: u32) -> Result<PathBuf, String> {
+    Err("仅支持 Windows".into())
+}
 #[cfg(not(windows))]
 fn terminate(_: u32, _: impl FnOnce(&Path) -> bool) -> Result<(), String> {
     Err("仅支持 Windows".into())
@@ -156,6 +217,109 @@ fn terminate(_: u32, _: impl FnOnce(&Path) -> bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_and_empty_paths_use_native_identity() {
+        let scope = BattleNetProcesses::new(Path::new("client/Battle.net.exe"), "");
+        let clients = [
+            (1, None),
+            (2, Some(Path::new(""))),
+            (3, Some(scope.client.as_path())),
+        ];
+        let verified = scope
+            .validate_clients(clients.into_iter(), |pid| {
+                assert_ne!(pid, 3);
+                Ok(scope.client.clone())
+            })
+            .unwrap();
+        assert_eq!(verified, [1, 2, 3]);
+        assert!(matches!(
+            scope.validate_clients([(1, None)].into_iter(), |_| Ok(
+                "other/Battle.net.exe".into()
+            )),
+            Err(ScanError::Stop(_))
+        ));
+    }
+
+    #[test]
+    fn rescan_uses_only_the_latest_clients_after_exit_or_recovery() {
+        let scope = BattleNetProcesses::new(Path::new("client/Battle.net.exe"), "");
+        for exited in [true, false] {
+            let mut scans = 0;
+            let verified = retry_client_scan(
+                || {
+                    scans += 1;
+                    let mut clients = vec![(1, None)];
+                    if scans == 1 {
+                        clients.push((2, Some(scope.client.as_path())));
+                    } else if exited {
+                        clients.clear();
+                    }
+                    scope.validate_clients(clients.into_iter(), |_| {
+                        if scans == 1 {
+                            Err("进程状态未知".into())
+                        } else {
+                            Ok(scope.client.clone())
+                        }
+                    })
+                },
+                Duration::ZERO,
+            )
+            .unwrap();
+            assert_eq!(scans, 2);
+            assert_eq!(verified, if exited { vec![] } else { vec![1] });
+        }
+    }
+
+    #[test]
+    fn unresolved_client_cannot_hide_a_conflict_in_the_same_scan() {
+        let scope = BattleNetProcesses::new(Path::new("client/Battle.net.exe"), "");
+        let mut scans = 0;
+        let error = retry_client_scan(
+            || {
+                scans += 1;
+                let clients = [(1, None), (2, Some(Path::new("other/Battle.net.exe")))];
+                scope.validate_clients(clients.into_iter(), |_| Err("进程已退出".into()))
+            },
+            Duration::ZERO,
+        )
+        .unwrap_err();
+        assert_eq!(scans, 1);
+        assert!(error.contains("路径不符"));
+    }
+
+    #[test]
+    fn persistent_unknown_path_blocks_after_bounded_retries() {
+        let scope = BattleNetProcesses::new(Path::new("client/Battle.net.exe"), "");
+        let mut scans = 0;
+        let error = retry_client_scan(
+            || {
+                scans += 1;
+                scope.validate_clients([(42, None)].into_iter(), |_| Err("拒绝访问".into()))
+            },
+            Duration::ZERO,
+        )
+        .unwrap_err();
+        assert_eq!(scans, 5);
+        assert!(error.contains("PID 42"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_probe_recognizes_current_process_and_rejects_exited_child() {
+        let actual = live_image_path(std::process::id()).unwrap();
+        assert!(paths_have_same_identity(
+            &actual,
+            &std::env::current_exe().unwrap()
+        ));
+        let mut child = silent_cmd("cmd.exe")
+            .args(["/d", "/c", "exit 0"])
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        assert!(live_image_path(child.id()).is_err());
+    }
+
     #[test]
     fn restricts_clients_and_agents_to_their_own_paths() {
         let scope = BattleNetProcesses {
