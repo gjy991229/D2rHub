@@ -1,3 +1,4 @@
+mod agent;
 mod battle_net;
 #[cfg(test)]
 pub(super) use battle_net::settle_game_attempt;

@@ -104,7 +104,7 @@ export function LaunchStrategyPanel({ config, accounts, updateConfig }: LaunchSt
         <summary className="settings-advanced-summary">高级启动兼容设置 <span>遇到战网多开问题时调整</span></summary>
         <div>
           <h2 id="agent-strategy-title" className="text-sm font-semibold text-text-secondary block mb-1">多开 Agent 限制行为</h2>
-          <p className="text-2xs text-text-muted">防止启动多个战网客户端冲突的控制策略</p>
+          <p className="text-2xs text-text-muted">每个账号启动游戏时最多结束一个 Agent，保留战网重新启动的 Agent。切换账号前的清理不受此设置影响。</p>
         </div>
 
         <div className="launch-agent-options" role="radiogroup" aria-label="Agent 限制行为" data-i18n-skip>

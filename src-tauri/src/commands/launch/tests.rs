@@ -755,6 +755,7 @@ async fn failed_cleanup_keeps_the_launch_reason_and_finishes_progress() {
     context.installation.battle_net_executable = None;
     for (reason, game) in [
         ("启动已被用户取消", None),
+        ("战网客户端加载超时，尚未发送游戏启动指令", None),
         ("等待游戏进程启动超时", None),
         ("发送游戏启动指令失败", None),
         ("启动已被用户取消", Some((123, true))),

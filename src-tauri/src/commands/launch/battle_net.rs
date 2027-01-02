@@ -759,32 +759,20 @@ pub(super) async fn launch_bnet_game(
     // ── Step 5 & 6: 发送游戏启动指令并等待新 D2R 进程 ──
     emit("game", "running", "正在启动游戏进程...");
 
-    let mut locked_agent_pid: Option<u32> = None;
-    let mut first_agent_killed = false;
-    let mut agent_locked_at: Option<std::time::Instant> = None;
+    let mut agent = super::agent::AgentControl::default();
+    let mut last_loading: Option<(usize, std::time::Duration)> = None;
     let mut last_launch_sent: Option<std::time::Instant> = None;
     let mut last_launch_error: Option<String> = None;
     let mut d2r_pid_opt: Option<u32> = None;
     let mut actual_game_path = expected_game_path.clone();
-    let mut sys = sysinfo::System::new(); // 优化：复用 System 实例以提高效率
-                                          // 跟踪已尝试 kill 的 Agent PID，避免重复日志洪水
-    let mut killed_agent_pids: std::collections::HashSet<u32> = std::collections::HashSet::new();
-
+    let mut sys = sysinfo::System::new();
     let wait_start = std::time::Instant::now();
-    let timeout_secs = 60;
+    let stop_waiting = || {
+        is_cancelled(state, cancellation_ticket)
+            || wait_start.elapsed() >= std::time::Duration::from_secs(60)
+    };
 
-    while wait_start.elapsed().as_secs() < timeout_secs {
-        if is_cancelled(state, cancellation_ticket) {
-            return cancel_with_cleanup(
-                emit,
-                config,
-                &context,
-                account_id,
-                preserved_default_mod_args.as_deref(),
-            )
-            .await;
-        }
-
+    while !stop_waiting() {
         struct SysStatus {
             agent_pids: Vec<u32>,
             bnet_count: usize,
@@ -852,93 +840,34 @@ pub(super) async fn launch_bnet_game(
             }
         }
 
-        // 2. 检测 Agent.exe 进程并锁定 (模式3跳过)
-        if config.agent_mode != 3 && !first_agent_killed {
-            if let Some(pid) = locked_agent_pid {
-                if !status.agent_pids.contains(&pid) {
-                    locked_agent_pid = None;
-                    agent_locked_at = None;
-                }
-            }
-            if locked_agent_pid.is_none() {
-                if let Some(&first_pid) = status.agent_pids.first() {
-                    locked_agent_pid = Some(first_pid);
-                    agent_locked_at = Some(std::time::Instant::now());
-                    emit(
-                        "game",
-                        "running",
-                        &format!("已锁定战网 Agent 进程 (PID: {})", first_pid),
-                    );
-                }
-            }
+        // Process scans and termination can both block. Check again before
+        // changing a process or issuing a launch command. The common exit
+        // below handles cancellation and timeout with authentication cleanup.
+        if stop_waiting() {
+            break;
         }
-
-        // 3. Agent 杀一次逻辑：根据多开模式决定何时杀 (模式3跳过)
-        if config.agent_mode != 3 {
-            if !first_agent_killed {
-                if let Some(agent_pid) = locked_agent_pid {
-                    let should_kill = match config.agent_mode {
-                        2 => status.bnet_count >= config.agent_threshold as usize,
-                        _ => {
-                            // 模式1 (默认): 从 Agent 被锁定起等待 agent_delay_secs 秒
-                            agent_locked_at
-                                .map(|t| t.elapsed().as_secs_f64() >= config.agent_delay_secs)
-                                .unwrap_or(false)
-                        }
-                    };
-                    if should_kill {
-                        let scope = processes.clone();
-                        if !matches!(
-                            tokio::task::spawn_blocking(move || scope.stop_agent(agent_pid)).await,
-                            Ok(Ok(()))
-                        ) {
-                            emit("game", "warning", "未确认战网 Agent 退出，将重新检查");
-                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                        } else {
-                            first_agent_killed = true;
-                            locked_agent_pid = None; // Reset
-                            if config.agent_mode == 1 {
-                                emit(
-                                    "game",
-                                    "running",
-                                    &format!(
-                                        "Agent 存活 {}s 后已终止 (PID: {})",
-                                        config.agent_delay_secs, agent_pid
-                                    ),
-                                );
-                            } else {
-                                emit(
-                                    "game",
-                                    "running",
-                                    &format!(
-                                        "战网进程数达到 {} (≥{})，已终止 Agent (PID: {})",
-                                        status.bnet_count, config.agent_threshold, agent_pid
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
-            } else {
-                for &pid in &status.agent_pids {
+        agent
+            .poll(
+                config,
+                wait_start.elapsed(),
+                &status.agent_pids,
+                status.bnet_count,
+                |pid| {
                     let scope = processes.clone();
-                    if matches!(
-                        tokio::task::spawn_blocking(move || scope.stop_agent(pid)).await,
-                        Ok(Ok(()))
-                    ) && killed_agent_pids.insert(pid)
-                    {
-                        emit(
-                            "game",
-                            "running",
-                            &format!("已关闭重新启动的战网 Agent (PID: {})", pid),
-                        );
+                    async move {
+                        tokio::task::spawn_blocking(move || scope.stop_agent(pid))
+                            .await
+                            .map_err(|error| error.to_string())?
                     }
-                }
-            }
+                },
+                emit,
+            )
+            .await;
+        if stop_waiting() {
+            break;
         }
 
-        // 4. 判断 Battle.net.exe 数量是否大于 5，只有大于 5 才发送游戏启动指令
-        if status.bnet_count > 5 && games.may_submit() {
+        if games.may_submit(status.bnet_count) {
             let should_send = match last_launch_sent {
                 None => true,
                 Some(last) => last.elapsed() >= std::time::Duration::from_secs(5),
@@ -1008,8 +937,12 @@ pub(super) async fn launch_bnet_game(
                 }
                 last_launch_sent = Some(std::time::Instant::now());
             }
-        } else {
-            if last_launch_sent.is_none() {
+        } else if last_launch_sent.is_none() {
+            let elapsed = wait_start.elapsed();
+            if last_loading.is_none_or(|(count, at)| {
+                count != status.bnet_count || elapsed - at >= std::time::Duration::from_secs(10)
+            }) {
+                last_loading = Some((status.bnet_count, elapsed));
                 emit(
                     "game",
                     "running",
@@ -1187,7 +1120,7 @@ pub(super) async fn launch_bnet_game(
                 )
                 .await;
             }
-            let error = last_launch_error.unwrap_or_else(|| "等待游戏进程启动超时".to_string());
+            let error = games.timeout_error(last_launch_error);
             return failure_cleanup_with_auth_sync(
                 emit,
                 config,

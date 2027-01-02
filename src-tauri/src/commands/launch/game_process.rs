@@ -18,8 +18,18 @@ impl BattleNetGameTracker {
         }
     }
 
-    pub(super) fn may_submit(&self) -> bool {
-        self.pending.is_none()
+    pub(super) fn may_submit(&self, clients: usize) -> bool {
+        clients > 5 && self.pending.is_none()
+    }
+
+    pub(super) fn timeout_error(&self, last_error: Option<String>) -> String {
+        last_error.unwrap_or_else(|| {
+            if self.submitted {
+                "等待游戏进程启动超时".into()
+            } else {
+                "战网客户端加载超时，尚未发送游戏启动指令".into()
+            }
+        })
     }
 
     pub(super) fn observe(
@@ -80,9 +90,9 @@ mod tests {
     fn missing_path_waits_for_the_same_pid_without_resubmitting() {
         let mut tracker = BattleNetGameTracker::default();
         tracker.submitted(vec![]);
-        assert!(tracker.may_submit());
+        assert!(tracker.may_submit(6));
         assert_eq!(tracker.observe(&[(8, None)]), Ok(None));
-        assert!(!tracker.may_submit());
+        assert!(!tracker.may_submit(6));
         assert!(tracker.observe(&[(9, Some("D2R.exe".into()))]).is_err());
         assert!(tracker.observe(&[]).is_err());
         assert_eq!(
